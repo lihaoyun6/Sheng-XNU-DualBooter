@@ -12,6 +12,7 @@ PATCH = ROOT / "patches/fix-next-boot/unixnu-sheng-next-boot.patch"
 EXPECTED_FILES = (
     Path("package/BootResetCore.h"),
     Path("package/BootReset.c"),
+    Path("package/BootDiagExport.c"),
     Path("package/tests/boot_reset_host.c"),
 )
 

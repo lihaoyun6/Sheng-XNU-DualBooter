@@ -427,6 +427,7 @@ diff --git a/NativeUfs.cpp b/NativeUfs.cpp
         self.assertTrue(patch_file.is_file())
         text = patch_file.read_text()
         for marker in (
+            "diff --git a/package/BootDiagExport.c b/package/BootDiagExport.c",
             "BR_BOOTFLAG_CELL = 0x49",
             "br_bootflag_ours",
             "br_bootflag_apply",
@@ -435,11 +436,16 @@ diff --git a/NativeUfs.cpp b/NativeUfs.cpp
             "unixnu_next_boot",
             "SYSCTL_PROC(_kern, OID_AUTO, unixnu_next_boot",
             "CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED",
-            "kauth_cred_getuid(kauth_cred_get()) != 0",
+            "unixnu_require_root(req)",
+            "unixnu_bootflag_read(unsigned *value) __attribute__((weak_import))",
+            "unixnu_bootflag_apply(unsigned req) __attribute__((weak_import))",
             "BR_BOOTFLAG_REQ_ONCE_ANDROID",
             "SDAM cell 0x49",
         ):
             self.assertIn(marker, text)
+        self.assertNotIn("+#include <sys/kauth.h>", text)
+        self.assertNotIn("+#include <sys/sysctl.h>", text)
+        self.assertIn(Path("package/BootDiagExport.c"), next_boot_patches.EXPECTED_FILES)
         self.assertIn(
             "next_boot_patches.main([str(device_dir)])",
             (ROOT / "tools/patch_unixnu_sheng.py").read_text(),

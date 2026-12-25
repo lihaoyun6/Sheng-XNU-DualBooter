@@ -51,8 +51,11 @@ sudo sysctl -w kern.unixnu_next_boot=3
 - `package/BootResetCore.h`: selector bootflag encoding/state machine and
   `BR_BOOTFLAG_CELL = 0x49`.
 - `package/BootReset.c`: reads/writes cell `0x49` through the existing SPMI
-  arbiter mapping and SDAM APID `0x071`; exports the root-only
-  `kern.unixnu_next_boot` sysctl.
+  arbiter mapping and SDAM APID `0x071`.
+- `package/BootDiagExport.c`: registers the root-only
+  `kern.unixnu_next_boot` sysctl (this file already includes the BSD sysctl
+  headers; `BootReset.c` is built with OSFMK headers and must not include
+  them).
 - `package/tests/boot_reset_host.c`: host model checks for the state machine
   and the SDAM `0x49` read/write.
 
