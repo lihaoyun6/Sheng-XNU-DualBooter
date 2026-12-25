@@ -542,7 +542,7 @@ index 982d02f..61b43a5 100644
          data_gib_raw = os.environ.get('UNIXNU_DATA_GIB', '').strip()
          if data_gib_raw:
 diff --git a/profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-owner-data-firmlinks.patch b/profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-owner-data-firmlinks.patch
-index cde65a5..026c793 100644
+index cde65a5..848dba5 100644
 --- a/profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-owner-data-firmlinks.patch
 +++ b/profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-owner-data-firmlinks.patch
 @@ -13,7 +13,7 @@ diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
@@ -550,41 +550,47 @@ index cde65a5..026c793 100644
  --- a/bsd/kern/kern_exec.c
  +++ b/bsd/kern/kern_exec.c
 -@@ -8975,6 +8975,210 @@ done:
-+@@ -8975,6 +8975,224 @@ done:
++@@ -8975,6 +8975,230 @@ done:
   }
   #endif
   
-@@ -33,6 +33,20 @@ index 20cda24..095a12b 100644
+@@ -33,6 +33,26 @@ index 20cda24..095a12b 100644
  +volatile int native_owner_firmlink_count = 0;
  +volatile int native_owner_firmlink_skipped = 0;
  +volatile int native_owner_firmlink_status = -1;
 ++#if defined(XNU_NATIVE_RAM_BLOCK) && XNU_NATIVE_RAM_BLOCK
 ++extern const char *native_ram_block_volume_seed_diag(void);
 ++#endif
+++static char native_owner_data_diag_text[512];
 ++
 ++static const char *
 ++native_owner_data_diag(void)
 ++{
+++	const char *text = "";
 ++#if defined(XNU_NATIVE_RAM_BLOCK) && XNU_NATIVE_RAM_BLOCK
-++	const char *text = native_ram_block_volume_seed_diag();
-++	return text != NULL && text[0] != '\0' ? text : "no diagnosis";
-++#else
-++	return "";
+++	text = native_ram_block_volume_seed_diag();
 ++#endif
+++	snprintf(native_owner_data_diag_text, sizeof(native_owner_data_diag_text),
+++	    "stage=%d status=%d ro=%d dev=%s fl=%d/%d/%d seed=%s",
+++	    native_owner_data_stage, native_owner_data_status, native_owner_data_readonly,
+++	    native_owner_data_device_path[0] != '\0' ? native_owner_data_device_path : "-",
+++	    native_owner_firmlink_count, native_owner_firmlink_skipped, native_owner_firmlink_status,
+++	    text != NULL && text[0] != '\0' ? text : "no diagnosis");
+++	return native_owner_data_diag_text;
 ++}
  +
  +static int
  +native_owner_data_firmlinks(vfs_context_t ctx)
-@@ -224,7 +238,7 @@ index 20cda24..095a12b 100644
+@@ -224,7 +244,7 @@ index 20cda24..095a12b 100644
   static int
   load_init_program_at_path(proc_t p, user_addr_t scratch_addr, const char* path, user_addr_t envp)
   {
 -@@ -9126,7 +9330,12 @@ load_init_program(proc_t p)
-+@@ -9126,7 +9344,16 @@ load_init_program(proc_t p)
++@@ -9126,7 +9350,16 @@ load_init_program(proc_t p)
   #endif
   #if defined(XNU_OWNER_DATA_MOUNT) && XNU_OWNER_DATA_MOUNT
   	boot_progress_stage("Data mount enter");
-@@ -235,7 +249,12 @@ index 20cda24..095a12b 100644
+@@ -235,7 +255,12 @@ index 20cda24..095a12b 100644
   	int data_error = native_owner_data_prepare(p, (user_addr_t)scratch_addr);
  +#endif
   	boot_progress_stage("Data mount returned");
