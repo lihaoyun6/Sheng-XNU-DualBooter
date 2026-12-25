@@ -1,5 +1,5 @@
 diff --git a/NativeUfs.cpp b/NativeUfs.cpp
-index f35f6a7..8859356 100644
+index f35f6a7..c9628fb 100644
 --- a/NativeUfs.cpp
 +++ b/NativeUfs.cpp
 @@ -3,6 +3,7 @@
@@ -108,7 +108,7 @@ index f35f6a7..8859356 100644
 +    memcpy (&bytes, range + 8, 8);
 +    if (bytes >= 16 && !(physical & 4095) && physical >= gPhysBase && bytes <= gPhysSize &&
 +        physical - gPhysBase <= gPhysSize - bytes) {
-+      const uint8_t *memory = static_cast<const uint8_t *> (ml_static_ptovirt (physical));
++      const uint8_t *memory = reinterpret_cast<const uint8_t *> (ml_static_ptovirt (physical));
 +      combined = memory && !memcmp (memory, "DBRDISK1", 8) && le32 (memory + 8) == 2;
 +    }
 +  }
