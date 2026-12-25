@@ -23,6 +23,7 @@ import tomllib
 
 import apply_fix_lock_state_patches as lock_patches
 import apply_fix_battery_stats_patches as battery_patches
+import apply_fix_storage_group_patches as storage_patches
 
 MIB = 1 << 20
 GIB = 1 << 30
@@ -167,6 +168,7 @@ def apply_patch(device_dir: Path, partition_gib: int, data_gib: int | None = Non
         geometry["unixnu_last_lba"],
         data_gib,
     )
+    board_text = storage_patches.patch_board_text(board_text)
     root_text = patch_root_layout_text(root_layout_path.read_text())
 
     # Validate the patched TOML before writing either file.
@@ -196,6 +198,11 @@ def apply_patch(device_dir: Path, partition_gib: int, data_gib: int | None = Non
     # Apply the battery-fix patch to the UniXNU-sheng package before any writes.
     if battery_patches.main([str(device_dir)]) != 0:
         raise PatchError("failed to apply fix-battery-stats patches")
+
+    # Apply the single APFS container/volume group patches across UniXNU, its
+    # RamBlock submodule and the device/ShengUfs repositories.
+    if storage_patches.main([str(device_dir), "--unixnu", str(unixnu_dir)]) != 0:
+        raise PatchError("failed to apply fix-storage-volume-group patches")
 
     # Check GitHub output format early too.
     report = {

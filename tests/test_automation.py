@@ -15,6 +15,7 @@ sys.path.insert(0, str(ROOT / "tools"))
 
 import apply_fix_battery_stats_patches as battery_patches  # noqa: E402
 import apply_fix_lock_state_patches as lock_patches  # noqa: E402
+import apply_fix_storage_group_patches as storage_patches  # noqa: E402
 import patch_unixnu_sheng as patch  # noqa: E402
 
 # Representative of the latest UniXNU-sheng board.toml layout: the top-level
@@ -36,6 +37,7 @@ data_gib = 215
 ["os_overrides"."macos-27.3-26C5035r"."payload"."runtime"]
 # keep this comment
 "data_gib" = 210
+"data_seed_tool" = "scripts/make-macos-data-seed.py"
 """
 
 ROOT_LAYOUT_H = """\
@@ -70,6 +72,9 @@ class PatchUnixnuShengTests(unittest.TestCase):
         patcher = mock.patch.object(battery_patches, "main", return_value=0)
         self._battery_patch_main = patcher.start()
         self.addCleanup(patcher.stop)
+        storage_patcher = mock.patch.object(storage_patches, "main", return_value=0)
+        self._storage_patch_main = storage_patcher.start()
+        self.addCleanup(storage_patcher.stop)
 
     def test_geometry_and_patch_match_latest_board(self) -> None:
         for gib in (64, 128, 192):
@@ -89,6 +94,7 @@ class PatchUnixnuShengTests(unittest.TestCase):
                 self.assertEqual(board["payload"]["runtime"]["data_gib"], gib - 20)
                 macos = board["os_overrides"]["macos-27.3-26C5035r"]["payload"]["runtime"]
                 self.assertEqual(macos["data_gib"], gib - 20)
+                self.assertEqual(macos["data_seed_tool"], "scripts/make-macos-combined-seed.py")
                 self.assertEqual(board["board"]["name"], "sheng")
 
                 header = (device / "drivers/ShengUfs/RootLayout.h").read_text()
@@ -132,6 +138,9 @@ class PatchUnixnuShengTests(unittest.TestCase):
             device = make_device(Path(tmp))
             patch.apply_patch(device, 128)
             self._battery_patch_main.assert_called_once_with([str(device.resolve())])
+            self._storage_patch_main.assert_called_once_with(
+                [str(device.resolve()), "--unixnu", str((Path(tmp) / "UniXNU").resolve())]
+            )
 
     def test_rejects_missing_or_duplicate_root_layout_line(self) -> None:
         with self.assertRaises(patch.PatchError):
@@ -314,6 +323,93 @@ diff --git a/package/ShengBattery.cpp b/package/ShengBattery.cpp
             )
             with self.assertRaises(battery_patches.PatchError):
                 battery_patches.apply_patch(repo, mini, (Path("Missing.cpp"),))
+
+    def test_storage_group_patches_wired_and_board_tool_switched(self) -> None:
+        core_patch = ROOT / "patches/fix-storage-volume-group/unixnu-core-storage-group.patch"
+        ram_patch = ROOT / "patches/fix-storage-volume-group/ram-block-composite.patch"
+        ufs_patch = ROOT / "patches/fix-storage-volume-group/sheng-ufs-composite.patch"
+        device_patch = ROOT / "patches/fix-storage-volume-group/unixnu-sheng-composite.patch"
+        for path in (core_patch, ram_patch, ufs_patch, device_patch):
+            self.assertTrue(path.is_file(), path)
+        core = core_patch.read_text()
+        for marker in (
+            "scripts/make-macos-combined-seed.py",
+            "NATIVE_OWNER_COMBINED_DATA=1",
+            "DBRDISK1 version 2",
+            "len(data_identities)",
+            "top->mnt_vnodecovered->v_mount->mnt_flag & MNT_ROOTFS",
+            "flags |= MNT_UNION",
+            "base_vol == NULL",
+            "native_union_identity(base) == base && native_union_identity(top) == base",
+        ):
+            self.assertIn(marker, core)
+        ram = ram_patch.read_text()
+        for marker in (
+            "struct OwnerCombinedBase",
+            "native_ufs_owner_base_read",
+            "native_ufs_owner_base_digest",
+            "ramU32(p+8)!=1 && ramU32(p+8)!=2",
+            "native_ram_block_authenticates",
+            "SHNGCOMB1",
+        ):
+            self.assertIn(marker, ram)
+        ufs = ufs_patch.read_text()
+        for marker in (
+            "ownerCombinedSeedPacked",
+            "readVerifiedSync",
+            "signedImageDigest",
+            "native_ufs_owner_base_authenticates",
+            "ownerBaseOnline",
+            "gOwnerCombinedSeed",
+        ):
+            self.assertIn(marker, ufs)
+        self.assertIn("native_ram_block_authenticates", device_patch.read_text())
+        self.assertIn(
+            "storage_patches.main([str(device_dir), \"--unixnu\", str(unixnu_dir)])",
+            (ROOT / "tools/patch_unixnu_sheng.py").read_text(),
+        )
+
+        old_board = '["os_overrides"."macos-27.3-26C5035r"."payload"."runtime"]\n"data_seed_tool" = "scripts/make-macos-data-seed.py"\n'
+        new_board = '["os_overrides"."macos-27.3-26C5035r"."payload"."runtime"]\n"data_seed_tool" = "scripts/make-macos-combined-seed.py"\n'
+        self.assertEqual(storage_patches.patch_board_text(old_board), new_board)
+        self.assertEqual(storage_patches.patch_board_text(new_board), new_board)
+        with self.assertRaises(storage_patches.PatchError):
+            storage_patches.patch_board_text('["board"]\nname = "sheng"\n')
+
+        def init_repo(directory: Path, files: dict[str, str]) -> None:
+            directory.mkdir(parents=True, exist_ok=True)
+            for rel, text in files.items():
+                target = directory / rel
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(text)
+            subprocess.run(["git", "-C", str(directory), "init", "-q"], check=True)
+            subprocess.run(["git", "-C", str(directory), "add", "-A"], check=True)
+            subprocess.run(
+                ["git", "-C", str(directory), "-c", "user.name=test", "-c", "user.email=test@example.com",
+                 "commit", "-qm", "init"],
+                check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "repo"
+            init_repo(repo, {"NativeUfs.cpp": "line1\nline2\n"})
+            mini = Path(tmp) / "mini.patch"
+            mini.write_text(
+                """\
+diff --git a/NativeUfs.cpp b/NativeUfs.cpp
+--- a/NativeUfs.cpp
++++ b/NativeUfs.cpp
+@@ -1,2 +1,2 @@
+ line1
+-line2
++line2-patched
+"""
+            )
+            self.assertEqual(storage_patches.apply_patch(repo, mini, (Path("NativeUfs.cpp"),)), "applied")
+            self.assertEqual(storage_patches.apply_patch(repo, mini, (Path("NativeUfs.cpp"),)), "already applied")
+            self.assertEqual((repo / "NativeUfs.cpp").read_text(), "line1\nline2-patched\n")
+            with self.assertRaises(storage_patches.PatchError):
+                storage_patches.apply_patch(repo, mini, (Path("Missing.cpp"),))
 
     def test_vroot_table_hash_matches_manifest_format(self) -> None:
         sys.path.insert(0, str(ROOT / "tools"))

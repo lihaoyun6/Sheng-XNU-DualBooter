@@ -1,0 +1,535 @@
+diff --git a/profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-droidvm-k27-parity.patch b/profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-droidvm-k27-parity.patch
+index 1db2a40..f555c48 100644
+--- a/profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-droidvm-k27-parity.patch
++++ b/profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-droidvm-k27-parity.patch
+@@ -658,22 +658,22 @@ diff --git a/bsd/vfs/vfs_subr.c b/bsd/vfs/vfs_subr.c
+  }
+  #endif /* XNU_TARGET_OS_OSX */
+ +
+-+/*
+-+ * The statfs flags of mp. The SystemOS volume union-mounted over the root volume's root stands in for the root volume, so it
+-+ * reports MNT_ROOTFS too (macOS-DroidVM 0023; its mnt_flag is unchanged): fseventsd makes its global disk logger only on the
+-+ * volume whose f_flags has it, and without one every FSEvents client (syspolicyd, so authd and loginwindow's first-session
+-+ * cleanup) waited on it for about 100 s.
+-+ */
+++/* statfs flags at "/": the covered root reports MNT_UNION so libc opendir merges both layers,
+++ * and MNT_ROOTFS; the SystemOS union top keeps MNT_ROOTFS (macOS-DroidVM 0023). */
+ +uint32_t
+ +native_union_visflags(mount_t mp)
+ +{
+ +	uint32_t flags = mp->mnt_flag & MNT_VISFLAGMASK;
+ +	vnode_t covered = mp->mnt_vnodecovered;
+-+
+++	mount_t top = rootvnode != NULLVP ? rootvnode->v_mount : NULL;
+ +	if ((mp->mnt_flag & MNT_UNION) && covered != NULLVP && (covered->v_flag & VROOT) && covered->v_mount != NULL &&
+ +	    (covered->v_mount->mnt_flag & MNT_ROOTFS)) {
+ +		flags |= MNT_ROOTFS;
+ +	}
+++	if (top != NULL && top != mp && (top->mnt_flag & MNT_UNION) && top->mnt_vnodecovered != NULLVP &&
+++	    top->mnt_vnodecovered->v_mount == mp && (mp->mnt_flag & MNT_ROOTFS)) {
+++		flags |= MNT_UNION;
+++	}
+ +	return flags;
+ +}
+ diff --git a/bsd/vfs/vfs_syscalls.c b/bsd/vfs/vfs_syscalls.c
+diff --git a/profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-owner-volume-group.patch b/profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-owner-volume-group.patch
+index 0894bea..e7fb678 100644
+--- a/profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-owner-volume-group.patch
++++ b/profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-owner-volume-group.patch
+@@ -577,7 +577,7 @@ index 2b49e3c..2ee3c7a 100644
+ +	IOService *base_vol = (base_mntfrom != NULL && sys_mntfrom != NULL &&
+ +	    strcmp(base_mntfrom, sys_mntfrom) != 0) ? native_copy_apfs_volume(base_mntfrom) : NULL;
+ +
+-+	if (sys_vol != NULL && data_vol != NULL) {
+++	if (sys_vol != NULL && data_vol != NULL && base_vol == NULL) {
+ +		OSObject *uuid_obj = data_vol->copyProperty("UUID");
+ +		OSString *group_uuid = OSDynamicCast(OSString, uuid_obj);
+ +		if (group_uuid != NULL) {
+diff --git a/profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-union-one-volume.patch b/profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-union-one-volume.patch
+index bcdc5c1..20abff2 100644
+--- a/profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-union-one-volume.patch
++++ b/profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-union-one-volume.patch
+@@ -25,9 +25,9 @@ deduplicate the two layers; reported the other way round, readdir listed the upp
+ +native_union_identity(mount_t mp)
+ +{
+ +	mount_t top = rootvnode != NULLVP ? rootvnode->v_mount : NULL;
+-+	if (mp != NULL && top != NULL && top != mp && (top->mnt_flag & MNT_UNION) && top->mnt_vnodecovered != NULLVP &&
+-+	    top->mnt_vnodecovered->v_mount == mp && (mp->mnt_flag & MNT_ROOTFS)) {
+-+		return top;
+++	if (mp != NULL && top != NULL && (top->mnt_flag & MNT_UNION) && top->mnt_vnodecovered != NULLVP &&
+++	    top->mnt_vnodecovered->v_mount != NULL && (top->mnt_vnodecovered->v_mount->mnt_flag & MNT_ROOTFS) && (mp == top || mp == top->mnt_vnodecovered->v_mount)) {
+++		return top->mnt_vnodecovered->v_mount;
+ +	}
+ +	return mp;
+ +}
+diff --git a/profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-union-shutdown.patch b/profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-union-shutdown.patch
+index bf9f2cd..7411c01 100644
+--- a/profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-union-shutdown.patch
++++ b/profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-union-shutdown.patch
+@@ -25,7 +25,7 @@ still follow the normal sync and unmount sequence.
+ +	mount_t base = vnode_mount(top->mnt_vnodecovered);
+ +	/* The original root and its verified SystemOS layer supply PID 1's executable pages. */
+ +	return base != NULL && base != top && (base->mnt_flag & MNT_RDONLY) &&
+-+	       native_union_identity(base) == top && (mp == top || mp == base);
+++	       native_union_identity(base) == base && native_union_identity(top) == base && (mp == top || mp == base);
+ +}
+ +#endif
+ +
+diff --git a/scripts/build-sheng-source-storage.py b/scripts/build-sheng-source-storage.py
+index d4e2b65..e353691 100644
+--- a/scripts/build-sheng-source-storage.py
++++ b/scripts/build-sheng-source-storage.py
+@@ -246,6 +246,9 @@ OSDefineOperatorMethods(IOBlockStorageDevice)
+         osx.write_text('/* Generated: the macOS IOStorageFamily ABI on the iOS-triple kernel. */\n'
+                        '#include <TargetConditionals.h>\n#undef TARGET_OS_OSX\n#define TARGET_OS_OSX 1\n')
+         flags += ['-include', str(osx)]
++        # The owner combined-container Data seed (make-macos-combined-seed.py): verified OS window
++        # base + writable Data volume in one APFS container and volume group.
++        flags.append('-DNATIVE_OWNER_COMBINED_DATA=1')
+     # The RAM disk carries the Data seed; like NativeUfs its class registers with the source storage classes.
+     ufs_source = device / 'drivers/ShengUfs/NativeUfs.cpp'
+     if not ufs_source.is_file():
+diff --git a/scripts/make-macos-combined-seed.py b/scripts/make-macos-combined-seed.py
+new file mode 100755
+index 0000000..eabcd14
+--- /dev/null
++++ b/scripts/make-macos-combined-seed.py
+@@ -0,0 +1,366 @@
++#!/usr/bin/env python3
++"""Create an owner Combined Data delta seed from a read-only macOS OS disk image.
++
++The macOS root System volume and its writable Data volume are one APFS container on a Mac: the
++Data volume is a member of the same APFS Volume Group as the System volume (volume group UUID =
++Data volume UUID).  UniXNU keeps the signed OS window unchanged, so this tool builds the combined
++container on the build host: it copies the raw OS container, grows it to --gib, adds a Data volume
++with role D, puts the existing System volume and the new Data volume into one APFS Volume Group
++with APFSContainerVolumeGroupAdd, prepares the Data volume from the OS image's
++/System/Library/Templates/Data exactly as make-macos-data-seed.py does, and compares the result
++with the original OS image.  Only pages that differ from the original OS image (the changed
++container/System metadata and the new Data volume) are packed into OUTPUT (DBRDISK1 version 2).
++The kernel mounts the verified OS window as the read-only base, this delta as its immutable seed
++and the persistent store as the writable overlay.
++
++Run as root (the Data template keeps its owners), for example with sudo.
++"""
++from __future__ import annotations
++
++import argparse
++import contextlib
++import hashlib
++import importlib.util
++import json
++import os
++import plistlib
++import shutil
++import stat
++import struct
++import subprocess
++import sys
++import tempfile
++import time
++import uuid
++from pathlib import Path
++
++ROOT = Path(__file__).resolve().parents[1]
++sys.path.insert(0, str(ROOT / 'drivers/DarwinBoot/Test'))
++sys.path.insert(0, str(ROOT / 'scripts'))
++import packed_ramdisk  # noqa: E402
++from unixnu import userdata  # noqa: E402
++
++
++def load_module(name, path):
++    spec = importlib.util.spec_from_file_location(name, path)
++    module = importlib.util.module_from_spec(spec)
++    spec.loader.exec_module(module)
++    return module
++
++
++seed_mod = load_module('macos_data_seed', ROOT / 'scripts/make-macos-data-seed.py')
++grow_mod = load_module('seed_data_grow', ROOT / 'scripts/seed-data-grow.py')
++from macos_account import add_account_arguments, read_account  # noqa: E402
++
++GIB = 1 << 30
++MIB = 1 << 20
++PAGE = 4096
++COMBINED_VERSION = 2
++MAX_GIB = 1024
++
++
++def run(*args):
++    try:
++        return subprocess.run(args, check=True, capture_output=True, text=True).stdout
++    except subprocess.CalledProcessError as error:
++        sys.stderr.write(error.stdout or '')
++        sys.stderr.write(error.stderr or '')
++        raise SystemExit(f'command failed: {" ".join(str(a) for a in args)}')
++
++
++def container_header(path: Path):
++    with path.open('rb') as handle:
++        header = handle.read(PAGE)
++    if len(header) != PAGE or header[32:36] != b'NXSB':
++        raise SystemExit(f'{path}: not a bare APFS container (no NXSB at offset 32)')
++    block_size = struct.unpack_from('<I', header, 36)[0]
++    block_count = struct.unpack_from('<Q', header, 40)[0]
++    max_file_systems = struct.unpack_from('<I', header, 180)[0]
++    if block_size != PAGE or not block_count:
++        raise SystemExit(f'{path}: unsupported APFS container geometry')
++    if max_file_systems < 2:
++        raise SystemExit(f'{path}: APFS container allows only {max_file_systems} volume(s)')
++    return {
++        'block_size': block_size,
++        'block_count': block_count,
++        'max_file_systems': max_file_systems,
++        'container_uuid': str(uuid.UUID(bytes=header[72:88])),
++    }
++
++
++def volume_group_add(container: str, slices: list[int], group_uuid: uuid.UUID) -> None:
++    """Put existing APFS volumes into one Volume Group using APFS.framework."""
++    import ctypes
++    framework = '/System/Library/PrivateFrameworks/APFS.framework/APFS'
++    try:
++        lib = ctypes.CDLL(framework)
++    except OSError as error:
++        raise SystemExit(f'cannot load APFS.framework: {error}') from error
++    cf = ctypes.CDLL('/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation')
++    cf.CFArrayCreateMutable.restype = ctypes.c_void_p
++    cf.CFArrayCreateMutable.argtypes = [ctypes.c_void_p, ctypes.c_long, ctypes.c_void_p]
++    cf.CFNumberCreate.restype = ctypes.c_void_p
++    cf.CFNumberCreate.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p]
++    cf.CFArrayAppendValue.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
++    cf.CFRelease.argtypes = [ctypes.c_void_p]
++    array = cf.CFArrayCreateMutable(None, 0, None)
++    if not array:
++        raise SystemExit('CoreFoundation array allocation failed')
++    items = []
++    try:
++        for number in slices:
++            value = ctypes.c_int(number)
++            item = cf.CFNumberCreate(None, 9, ctypes.byref(value))  # kCFNumberIntType = 9
++            if not item:
++                raise SystemExit('CoreFoundation number allocation failed')
++            items.append(item)
++            cf.CFArrayAppendValue(array, item)
++        add = lib.APFSContainerVolumeGroupAdd
++        add.restype = ctypes.c_int
++        add.argtypes = [ctypes.c_char_p, ctypes.c_void_p, ctypes.c_char_p]
++        status = add(container.encode(), array, group_uuid.bytes)
++        if status != 0:
++            raise SystemExit(f'APFSContainerVolumeGroupAdd({container}) failed: {status}')
++    finally:
++        cf.CFRelease(array)
++        for item in items:
++            cf.CFRelease(item)
++
++
++def system_volume_slice(container: str) -> int:
++    output = run('diskutil', 'apfs', 'list', container)
++    for line in output.splitlines():
++        line = line.strip()
++        marker = 'APFS Volume Disk (Role):'
++        if marker not in line:
++            continue
++        fields = line.split(marker, 1)[1].split()
++        if len(fields) >= 2 and fields[0].startswith(container + 's') and fields[1].startswith('(System'):
++            return int(fields[0][len(container) + 1:])
++    raise SystemExit(f'no System-role APFS volume found in {container}')
++
++
++def add_data_volume(container: str) -> tuple[str, int]:
++    output = run('diskutil', 'apfs', 'addVolume', container, 'APFS', 'Data', '-role', 'D', '-nomount')
++    device = None
++    for token in output.replace('(', ' ').replace(')', ' ').split():
++        if token.startswith(container + 's') and token[len(container) + 1:].isdigit():
++            device = token
++    if not device:
++        raise SystemExit(f'cannot identify the new Data volume from diskutil output:\n{output}')
++    return device, int(device[len(container) + 1:])
++
++
++def volume_uuid(device: str) -> uuid.UUID:
++    info = plistlib.loads(subprocess.check_output(['diskutil', 'info', '-plist', device]))
++    return uuid.UUID(info['VolumeUUID'])
++
++
++def process_pages(delta, pending, offset: int, combined: bytes, base: bytes):
++    """Compare 4096-byte pages and queue differing nonzero pages for the sparse delta image."""
++    for at in range(0, len(combined), PAGE):
++        page_offset = offset + at
++        combined_page = combined[at:at + PAGE]
++        base_page = base[at:at + PAGE] if base else bytes(PAGE)
++        if combined_page == base_page:
++            continue
++        if not any(combined_page):
++            raise SystemExit(
++                f'combined APFS container cleared OS page at {page_offset:#x}; '
++                'this delta format cannot represent a zero-over-base page'
++            )
++        if pending['data'] and pending['start'] + len(pending['data']) == page_offset:
++            pending['data'].extend(combined_page)
++        else:
++            if pending['data']:
++                delta.seek(pending['start'])
++                delta.write(pending['data'])
++            pending['start'] = page_offset
++            pending['data'] = bytearray(combined_page)
++        if len(pending['data']) >= 8 * MIB:
++            delta.seek(pending['start'])
++            delta.write(pending['data'])
++            pending['data'].clear()
++            pending['start'] = page_offset + PAGE
++
++
++def flush_pending(delta, pending):
++    if pending['data']:
++        delta.seek(pending['start'])
++        delta.write(pending['data'])
++        pending['data'].clear()
++
++
++def data_ranges(stream, logical):
++    import errno
++    fd = stream.fileno()
++    position = 0
++    while position < logical:
++        here = os.lseek(fd, 0, os.SEEK_CUR)
++        try:
++            start = os.lseek(fd, position, os.SEEK_DATA)
++            end = min(os.lseek(fd, start, os.SEEK_HOLE), logical)
++        except OSError as error:
++            if error.errno == errno.ENXIO:
++                return
++            # Filesystems without SEEK_DATA: fall back to scanning the rest.
++            yield position, logical
++            return
++        finally:
++            os.lseek(fd, here, os.SEEK_SET)
++        yield start, end
++        position = end
++
++
++def make_delta(os_image: Path, os_size: int, combined_path: Path, target: int, delta_path: Path):
++    pending = {'start': 0, 'data': bytearray()}
++    with combined_path.open('rb') as combined, delta_path.open('wb') as delta:
++        delta.truncate(target)
++        with contextlib.closing(userdata.disk_blocks(os_image, os_size)) as blocks:
++            done = 0
++            for base_chunk in blocks:
++                combined_chunk = combined.read(len(base_chunk))
++                if len(combined_chunk) != len(base_chunk):
++                    raise SystemExit('combined image ended before the OS image')
++                process_pages(delta, pending, done, combined_chunk, base_chunk)
++                done += len(base_chunk)
++            if done != os_size:
++                raise SystemExit(f'OS image read {done} bytes, expected {os_size}')
++        flush_pending(delta, pending)
++        # Pages past the original OS image have a zero base.
++        for raw_start, raw_end in data_ranges(combined, target):
++            start = max(raw_start & ~(PAGE - 1), os_size)
++            end = min((raw_end + PAGE - 1) & ~(PAGE - 1), target)
++            if start >= end:
++                continue
++            combined.seek(start)
++            position = start
++            while position < end:
++                chunk = combined.read(min(8 * MIB, end - position))
++                if not chunk:
++                    break
++                if len(chunk) % PAGE:
++                    chunk += bytes(PAGE - len(chunk) % PAGE)
++                process_pages(delta, pending, position, chunk, b'')
++                position += len(chunk)
++            flush_pending(delta, pending)
++
++
++def main(argv=None):
++    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
++    parser.add_argument('os', type=Path, help='OS disk image from the IPSW (bare APFS container)')
++    parser.add_argument('output', type=Path)
++    parser.add_argument('--gib', type=int, required=True)
++    parser.add_argument('--skip-setup', action='store_true',
++                        help='mark Setup Assistant done (/private/var/db/.AppleSetupDone)')
++    add_account_arguments(parser)
++    parser.add_argument('--keyboard-type', action='append', default=[], metavar='PRODUCT-VENDOR-COUNTRY=TYPE',
++                        help='a keyboard whose layout type is known (40 = ANSI); may repeat')
++    parser.add_argument('--auto-login', action='store_true',
++                        help='log the selected account in at boot (unattended test seeds only)')
++    args = parser.parse_args(argv)
++    if os.geteuid() != 0:
++        parser.error('run as root: the Data template keeps its owners')
++    read_account(parser, args)
++    if args.auto_login and not args.user:
++        parser.error('--auto-login needs --user, --user-stdin or --interactive-user')
++    if not args.os.is_file():
++        parser.error('the OS input must be the bare APFS disk image (not a mounted directory)')
++    if args.output.exists():
++        parser.error('refuse to overwrite an existing installation seed')
++    if not 3 <= args.gib <= MAX_GIB:
++        parser.error(f'--gib must be in 3..{MAX_GIB}')
++    args.output.parent.mkdir(parents=True, exist_ok=True)
++    target = args.gib * GIB
++    os_size = userdata.image_size(args.os)
++    if os_size % PAGE:
++        parser.error(f'OS image size ({os_size}) is not page aligned')
++    if os_size > target:
++        parser.error(f'OS image ({os_size} bytes) is larger than {args.gib} GiB')
++    owner = os.environ.get('SUDO_UID'), os.environ.get('SUDO_GID')
++    with tempfile.TemporaryDirectory(prefix='macos-combined-', dir=args.output.parent) as td:
++        work = Path(td)
++        combined = work / 'combined.img'
++        with combined.open('wb') as out:
++            out.truncate(target)
++            done = 0
++            with contextlib.closing(userdata.disk_blocks(args.os, os_size)) as blocks:
++                for chunk in blocks:
++                    out.write(chunk)
++                    done += len(chunk)
++            if done != os_size:
++                raise SystemExit(f'OS image read {done} bytes, expected {os_size}')
++        header = container_header(combined)
++        print(f'OS image {os_size} bytes, container {header["container_uuid"]}, '
++              f'max volumes {header["max_file_systems"]}', flush=True)
++        attached = plistlib.loads(run('hdiutil', 'attach', '-imagekey', 'diskimage-class=CRawDiskImage',
++                                      '-nomount', '-nobrowse', '-plist', str(combined)).encode())
++        store, reference = grow_mod.attached_devices(attached)
++        container = None
++        try:
++            container = grow_mod.wait_for_container(store, header['container_uuid'], reference=reference)
++            print(f'Growing APFS container {container} to {args.gib} GiB', flush=True)
++            run('diskutil', 'apfs', 'resizeContainer', container, '0')
++            system_slice = system_volume_slice(container)
++            data_device, data_slice = add_data_volume(container)
++            data_uuid = volume_uuid(data_device)
++            volume_group_add(container, [system_slice, data_slice], data_uuid)
++            print(f'Volume group {data_uuid} (System {container}s{system_slice}, Data {data_device})', flush=True)
++            mount = work / 'data-mount'
++            mount.mkdir()
++            run('diskutil', 'mount', '-mountOptions', 'owners', '-mountPoint', str(mount), data_device)
++            try:
++                with seed_mod.os_mount(args.os) as os_mount:
++                    template = os_mount / seed_mod.TEMPLATE
++                    if not (template / 'private/var').is_dir():
++                        raise SystemExit(f'no {seed_mod.TEMPLATE} template in the OS image')
++                    seed_mod.copy_template(template, mount)
++                    if args.skip_setup:
++                        done_file = mount / 'private/var/db/.AppleSetupDone'
++                        done_file.touch()
++                        os.chown(done_file, 0, 0)
++                        done_file.chmod(0o644)
++                    if args.user:
++                        seed_mod.add_user(mount / seed_mod.DSLOCAL, *args.user.split(':', 1),
++                                          real_name=args.real_name)
++                    seed_mod.link_template_directories(mount)
++                    kept, linked = seed_mod.link_template_files(mount)
++                    if args.skip_setup:
++                        seed_mod.write_root(
++                            mount / seed_mod.SETUP_SKIP,
++                            plistlib.dumps({'SkipSetupItems': seed_mod.SETUP_SKIP_ITEMS}, fmt=plistlib.FMT_XML),
++                            0o644,
++                        )
++                    if args.user:
++                        seed_mod.add_home(template, mount, args.user.split(':', 1)[0])
++                    if args.keyboard_type:
++                        seed_mod.add_keyboard_types(mount, args.keyboard_type)
++                    if args.auto_login:
++                        seed_mod.add_auto_login(mount, *args.user.split(':', 1))
++                    seed_mod.remove_volume_logs(mount)
++                    print(f'{kept} template files copied, {linked} linked to /{seed_mod.TEMPLATE}, '
++                          f'{len(seed_mod.READONLY)} directories linked', file=sys.stderr, flush=True)
++            finally:
++                subprocess.run(['diskutil', 'unmount', data_device], capture_output=True)
++        finally:
++            subprocess.run(['hdiutil', 'detach', store, '-force'], capture_output=True)
++        # Ensure the container is in the saved image before comparing pages.
++        header = container_header(combined)
++        if header['block_count'] * PAGE != target:
++            raise SystemExit(f'grown container is {header["block_count"] * PAGE} bytes, expected {target}')
++        delta = work / 'delta.img'
++        make_delta(args.os, os_size, combined, target, delta)
++        candidate = work / 'data.dbr'
++        metadata = packed_ramdisk.pack(delta, candidate)
++        with candidate.open('r+b') as handle:
++            handle.seek(8)
++            handle.write(struct.pack('<I', COMBINED_VERSION))
++        if owner[0] and owner[1]:
++            os.chown(candidate, int(owner[0]), int(owner[1]))
++        candidate.replace(args.output)
++        print(json.dumps(dict(output=str(args.output), combined=True, data_volume_uuid=str(data_uuid),
++                              packed_bytes=metadata['encoded_bytes'], seed_sha256=metadata['sha256'])), flush=True)
++
++
++if __name__ == '__main__':
++    main()
+diff --git a/scripts/unixnu/runtime.py b/scripts/unixnu/runtime.py
+index 982d02f..4c3f552 100644
+--- a/scripts/unixnu/runtime.py
++++ b/scripts/unixnu/runtime.py
+@@ -18,16 +18,44 @@ from .util import Error, log, run, sha256_file
+ 
+ 
+ def seed_uuid(tree, path):
+-    spec = importlib.util.spec_from_file_location('runtime_packed_ramdisk', tree / 'drivers/DarwinBoot/Test/packed_ramdisk.py')
+-    module = importlib.util.module_from_spec(spec)
+-    spec.loader.exec_module(module)
+-    _, extents = module.regions(path.read_bytes())
+-    identities = set()
+-    for _, data in extents:
++    blob = path.read_bytes()
++    # DBRDISK1 version 2 is the owner combined-container delta seed (make-macos-combined-seed.py):
++    # its nonzero pages carry the changed APFS container metadata and the new Data volume, so both
++    # the System and Data volume superblocks can appear.  Select the Data-role volume's UUID.
++    if len(blob) < 32 or blob[:8] != b'DBRDISK1' or int.from_bytes(blob[8:12], 'little') not in (1, 2) \
++            or int.from_bytes(blob[12:16], 'little') != 4096:
++        raise Error(f'{path}: invalid packed APFS seed header')
++    logical = int.from_bytes(blob[16:24], 'little')
++    count = int.from_bytes(blob[24:32], 'little')
++    cursor = 32 + count * 16
++    if not logical or logical % 4096 or count > 65536 or cursor > len(blob):
++        raise Error(f'{path}: invalid packed APFS seed header')
++    extents = []
++    end = 0
++    for index in range(count):
++        offset = int.from_bytes(blob[32 + index * 16:40 + index * 16], 'little')
++        length = int.from_bytes(blob[40 + index * 16:48 + index * 16], 'little')
++        if not length or (offset | length) % 4096 or offset < end or offset > logical or length > logical - offset \
++                or length > len(blob) - cursor:
++            raise Error(f'{path}: invalid packed APFS seed extent')
++        extents.append((offset, blob[cursor:cursor + length]))
++        end = offset + length
++        cursor += length
++    if cursor != len(blob):
++        raise Error(f'{path}: trailing packed APFS seed bytes')
++    identities, data_identities = set(), set()
++    for offset, data in extents:
++        if offset % 4096 or len(data) % 4096:
++            raise Error(f'{path}: unaligned packed APFS seed extent')
+         for at in range(0, len(data), 4096):
+             block = data[at:at + 4096]
+             if block[32:36] == b'APSB':
+-                identities.add(str(uuid.UUID(bytes=bytes(block[240:256]))).upper())
++                identity = str(uuid.UUID(bytes=bytes(block[240:256]))).upper()
++                identities.add(identity)
++                if int.from_bytes(block[964:966], 'little') == 64:
++                    data_identities.add(identity)
++    if len(data_identities) == 1:
++        return data_identities.pop()
+     if len(identities) != 1:
+         raise Error(f'{path}: require a packed APFS seed with exactly one volume UUID')
+     return identities.pop()
+@@ -82,6 +110,15 @@ def prepare(ctx, kernel_build=False):
+     if init and not kernel_build:
+         raise Error('--init-data needs a kernel build to bind its new Data volume UUID')
+     seed_tool = spec.get('data_seed_tool')
++    if seed.is_file() and seed_tool and Path(seed_tool).name == 'make-macos-combined-seed.py':
++        with seed.open('rb') as handle:
++            header = handle.read(12)
++        if header[:8] != b'DBRDISK1' or int.from_bytes(header[8:12], 'little') != 2:
++            if not init:
++                raise Error('Saved Data seed is the legacy separate APFS container; clear the saved '
++                            'seed/cache and pass --init-data to create the combined System+Data container seed')
++            seed.unlink()
++            (out / 'inputs.json').unlink(missing_ok=True)
+     if not seed.is_file() and seed_tool:
+         data_gib_raw = os.environ.get('UNIXNU_DATA_GIB', '').strip()
+         if data_gib_raw:

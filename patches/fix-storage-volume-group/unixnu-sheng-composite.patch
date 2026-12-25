@@ -1,0 +1,31 @@
+diff --git a/package/SourceRootBinding.cpp b/package/SourceRootBinding.cpp
+index 01ceb20..b56a3e4 100644
+--- a/package/SourceRootBinding.cpp
++++ b/package/SourceRootBinding.cpp
+@@ -15,6 +15,9 @@
+ 
+ extern "C" {
+ int native_ufs_block_authenticates(IOService *provider, const char *uuid, uint8_t *digest);
++#if defined(NATIVE_OWNER_COMBINED_DATA) && NATIVE_OWNER_COMBINED_DATA
++int native_ram_block_authenticates(IOService *provider, const char *uuid, uint8_t *digest) __attribute__((weak_import));
++#endif
+ int native_verified_block_root_authorized(dev_t device);
+ int native_verified_block_manifest_sha384(dev_t device, const char *uuid, uint8_t digest[48]);
+ int native_verified_block_volume_device(const char *uuid, dev_t *device, char *path, size_t size);
+@@ -50,9 +53,13 @@ static int verifiedVolumeQuery(dev_t device, const char *expectedUUID, uint8_t *
+             (expectedUUID && strcmp(expectedUUID, uuid->getCStringNoCopy()))) continue;
+         unsigned depth = 0;
+         for (IOService *provider = media; provider && depth < 64; provider = provider->getProvider(), ++depth) {
+-            const int ufs = native_ufs_block_authenticates(provider, uuid->getCStringNoCopy(), manifestDigest);
+-            if (ufs >= 0) {
+-                authenticated = ufs == 1;
++            int matched = native_ufs_block_authenticates(provider, uuid->getCStringNoCopy(), manifestDigest);
++#if defined(NATIVE_OWNER_COMBINED_DATA) && NATIVE_OWNER_COMBINED_DATA
++            if (matched < 0 && &native_ram_block_authenticates)
++                matched = native_ram_block_authenticates(provider, uuid->getCStringNoCopy(), manifestDigest);
++#endif
++            if (matched >= 0) {
++                authenticated = matched == 1;
+                 break;
+             }
+         }
