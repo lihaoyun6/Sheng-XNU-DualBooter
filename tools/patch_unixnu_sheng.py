@@ -130,8 +130,11 @@ def patch_root_layout_text(text: str) -> str:
 
 
 def apply_patch(device_dir: Path, partition_gib: int, data_gib: int | None = None,
-                *, output: dict | None = None) -> dict:
+                *, output: dict | None = None, unixnu_dir: Path | None = None) -> dict:
     device_dir = device_dir.resolve()
+    if unixnu_dir is None:
+        unixnu_dir = device_dir.parent / "UniXNU"
+    unixnu_dir = unixnu_dir.resolve()
     board_path = device_dir / "board.toml"
     root_layout_path = device_dir / "drivers/ShengUfs/RootLayout.h"
     if not board_path.is_file():
@@ -191,7 +194,6 @@ def apply_patch(device_dir: Path, partition_gib: int, data_gib: int | None = Non
 
     # Workflows check out UniXNU next to the UniXNU-sheng device checkout; apply
     # the AppleKeyStoreState patch there before writing the partition changes.
-    unixnu_dir = device_dir.parent / "UniXNU"
     if (unixnu_dir / "drivers/AppleKeyStoreState/NativeKeyStoreEvents.cpp").is_file():
         if lock_patches.main([str(unixnu_dir)]) != 0:
             raise PatchError("failed to apply fix-lock-state patches")
@@ -233,10 +235,12 @@ def main(argv: list[str] | None = None) -> int:
                     help=f"Data seed size in GiB (default: partition - {ROOT_RESERVE_GIB})")
     ap.add_argument("--report", type=Path, help="write patch report JSON here")
     ap.add_argument("--github-output", type=Path, help="append key=value workflow outputs to this file")
+    ap.add_argument("--unixnu", type=Path, help="UniXNU core checkout (default: sibling UniXNU directory)")
     args = ap.parse_args(argv)
 
     try:
-        report = apply_patch(args.device, args.partition_gib, args.data_gib)
+        report = apply_patch(args.device, args.partition_gib, args.data_gib,
+                             unixnu_dir=args.unixnu)
     except (PatchError, OSError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1

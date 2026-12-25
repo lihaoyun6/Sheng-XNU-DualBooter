@@ -147,6 +147,20 @@ class PatchUnixnuShengTests(unittest.TestCase):
             )
             self._next_boot_patch_main.assert_called_once_with([str(device.resolve())])
 
+    def test_apply_patch_accepts_custom_unixnu_dir(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            device = make_device(base)
+            custom = base / "custom-unixnu"
+            (custom / "drivers/AppleKeyStoreState").mkdir(parents=True)
+            (custom / "drivers/AppleKeyStoreState/NativeKeyStoreEvents.cpp").write_text("// test\n")
+            with mock.patch.object(lock_patches, "main", return_value=0) as lock_main:
+                patch.apply_patch(device, 128, unixnu_dir=custom)
+                lock_main.assert_called_once_with([str(custom.resolve())])
+            self._storage_patch_main.assert_called_once_with(
+                [str(device.resolve()), "--unixnu", str(custom.resolve())]
+            )
+
     def test_rejects_missing_or_duplicate_root_layout_line(self) -> None:
         with self.assertRaises(patch.PatchError):
             patch.patch_root_layout_text("no wanted line here")
@@ -184,6 +198,7 @@ class WorkflowAndScriptChecks(unittest.TestCase):
         self.assertIn("scripts/package.sh", build)
         self.assertIn("tools/build_dualboot_images.py", build)
         self.assertIn('tools/apply_fix_lock_state_patches.py" "$UNIXNU_PATH"', build)
+        self.assertIn('--unixnu "$UNIXNU_PATH"', build)
         self.assertTrue((ROOT / "scripts/fetch-unixnu-sheng.sh").is_file())
 
     def test_lock_state_patches_wired_and_apply_idempotently(self) -> None:
@@ -347,6 +362,8 @@ diff --git a/package/ShengBattery.cpp b/package/ShengBattery.cpp
             "NATIVE_OWNER_COMBINED_DATA=1",
             "DBRDISK1 version 2",
             "len(data_identities)",
+            "256 * 1024**2",
+            "1024**4",
             "seed_mod.new_volume(work / 'scratch.cdr', '2g') as scratch",
             "top->mnt_vnodecovered->v_mount->mnt_flag & MNT_ROOTFS",
             "flags |= MNT_UNION",
@@ -375,6 +392,10 @@ diff --git a/package/ShengBattery.cpp b/package/ShengBattery.cpp
         ):
             self.assertIn(marker, ufs)
         self.assertIn("native_ram_block_authenticates", device_patch.read_text())
+        self.assertIn(
+            Path("profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-union-shutdown.patch"),
+            storage_patches.CORE_FILES,
+        )
         self.assertIn(
             "storage_patches.main([str(device_dir), \"--unixnu\", str(unixnu_dir)])",
             (ROOT / "tools/patch_unixnu_sheng.py").read_text(),

@@ -33,6 +33,7 @@ CORE_FILES = (
     Path("profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-union-one-volume.patch"),
     Path("profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-droidvm-k27-parity.patch"),
     Path("profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-owner-volume-group.patch"),
+    Path("profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-union-shutdown.patch"),
 )
 RAM_FILES = (Path("NativeRamBlock.cpp"), Path("DirectDisk.h"), Path("SparseDisk.h"))
 UFS_FILES = (Path("NativeUfs.cpp"),)

@@ -189,7 +189,7 @@ UEFI_PATH="$(cd "$UEFI_PATH" && pwd)"
 python3 "$ROOT/tools/apply_fix_lock_state_patches.py" "$UNIXNU_PATH"
 
 patch_args=("$DEVICE" --partition-gib "$PARTITION_GIB" --report "$WORK_DIR/unixnu-patch.json" \
-            --github-output "$WORK_DIR/unixnu-patch.env")
+            --github-output "$WORK_DIR/unixnu-patch.env" --unixnu "$UNIXNU_PATH")
 if [ -n "$DATA_GIB" ]; then
   patch_args+=(--data-gib "$DATA_GIB")
 fi

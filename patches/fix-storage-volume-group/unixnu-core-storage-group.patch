@@ -469,10 +469,10 @@ index 0000000..89d1a3f
 +if __name__ == '__main__':
 +    main()
 diff --git a/scripts/unixnu/runtime.py b/scripts/unixnu/runtime.py
-index 982d02f..4c3f552 100644
+index 982d02f..61b43a5 100644
 --- a/scripts/unixnu/runtime.py
 +++ b/scripts/unixnu/runtime.py
-@@ -18,16 +18,44 @@ from .util import Error, log, run, sha256_file
+@@ -18,16 +18,45 @@ from .util import Error, log, run, sha256_file
  
  
  def seed_uuid(tree, path):
@@ -486,13 +486,14 @@ index 982d02f..4c3f552 100644
 +    # DBRDISK1 version 2 is the owner combined-container delta seed (make-macos-combined-seed.py):
 +    # its nonzero pages carry the changed APFS container metadata and the new Data volume, so both
 +    # the System and Data volume superblocks can appear.  Select the Data-role volume's UUID.
-+    if len(blob) < 32 or blob[:8] != b'DBRDISK1' or int.from_bytes(blob[8:12], 'little') not in (1, 2) \
++    if len(blob) < 32 or len(blob) > 256 * 1024**2 or blob[:8] != b'DBRDISK1' \
++            or int.from_bytes(blob[8:12], 'little') not in (1, 2) \
 +            or int.from_bytes(blob[12:16], 'little') != 4096:
 +        raise Error(f'{path}: invalid packed APFS seed header')
 +    logical = int.from_bytes(blob[16:24], 'little')
 +    count = int.from_bytes(blob[24:32], 'little')
 +    cursor = 32 + count * 16
-+    if not logical or logical % 4096 or count > 65536 or cursor > len(blob):
++    if not 0 < logical <= 1024**4 or logical % 4096 or count > 65536 or cursor > len(blob):
 +        raise Error(f'{path}: invalid packed APFS seed header')
 +    extents = []
 +    end = 0
@@ -524,7 +525,7 @@ index 982d02f..4c3f552 100644
      if len(identities) != 1:
          raise Error(f'{path}: require a packed APFS seed with exactly one volume UUID')
      return identities.pop()
-@@ -82,6 +110,15 @@ def prepare(ctx, kernel_build=False):
+@@ -82,6 +111,15 @@ def prepare(ctx, kernel_build=False):
      if init and not kernel_build:
          raise Error('--init-data needs a kernel build to bind its new Data volume UUID')
      seed_tool = spec.get('data_seed_tool')
