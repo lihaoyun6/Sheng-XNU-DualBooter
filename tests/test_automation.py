@@ -156,17 +156,36 @@ class WorkflowAndScriptChecks(unittest.TestCase):
         self.assertIn("tools/patch_unixnu_sheng.py", build)
         self.assertIn("scripts/package.sh", build)
         self.assertIn("tools/build_dualboot_images.py", build)
-        self.assertIn('tools/apply_fix_lock_state_patches.py" "$DEVICE" "$UNIXNU_PATH"', build)
+        self.assertIn('tools/apply_fix_lock_state_patches.py" "$UNIXNU_PATH"', build)
         self.assertTrue((ROOT / "scripts/fetch-unixnu-sheng.sh").is_file())
 
     def test_lock_state_patches_wired_and_apply_idempotently(self) -> None:
-        for name in (
-            "unixnu-sheng-keybag-calendar-time.patch",
-            "applekeystorestate-verify-unlock.patch",
+        patch_file = ROOT / "patches/fix-lock-state/applekeystorestate-pr10.patch"
+        self.assertTrue(patch_file.is_file())
+        self.assertFalse((ROOT / "patches/fix-lock-state/applekeystorestate-verify-unlock.patch").exists())
+        self.assertFalse((ROOT / "patches/fix-lock-state/unixnu-sheng-keybag-calendar-time.patch").exists())
+        patch_text = patch_file.read_text()
+        for marker in (
+            "args->scalarInput[2] != 0",
+            "args->scalarInput[4] != 0",
+            "startBackoffLocked",
+            "mapVersion1Class",
+            "classAvailable",
         ):
-            self.assertTrue((ROOT / "patches/fix-lock-state" / name).is_file())
+            self.assertIn(marker, patch_text)
+        build = (ROOT / "scripts/build-dualboot.sh").read_text()
+        self.assertNotIn('apply_fix_lock_state_patches.py" "$DEVICE"', build)
+        self.assertIn(
+            "lock_patches.main([str(unixnu_dir)])",
+            (ROOT / "tools/patch_unixnu_sheng.py").read_text(),
+        )
 
-        def init_repo(directory: Path) -> None:
+        def init_repo(directory: Path, files: dict[str, str]) -> None:
+            directory.mkdir(parents=True, exist_ok=True)
+            for rel, text in files.items():
+                target = directory / rel
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(text)
             subprocess.run(["git", "-C", str(directory), "init", "-q"], check=True)
             subprocess.run(["git", "-C", str(directory), "add", "-A"], check=True)
             subprocess.run(
@@ -182,53 +201,31 @@ class WorkflowAndScriptChecks(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            device = root / "device"
-            unixnu = root / "UniXNU"
-            aks = unixnu / "drivers/AppleKeyStoreState"
-            (device / "package").mkdir(parents=True)
-            (device / "drivers/ShengUfs").mkdir(parents=True)
-            (device / "board.toml").write_text(BOARD_TOML)
-            (device / "drivers/ShengUfs/RootLayout.h").write_text(ROOT_LAYOUT_H)
-            (device / "package/KeyStoreProbe.cpp").write_text(
+            repo = root / "repo"
+            init_repo(repo, {"NativeKeyStoreEvents.cpp": "line1\nline2\n", "NativeKeyStoreKeybag.h": "h1\n"})
+            mini = root / "mini.patch"
+            mini.write_text(
                 """\
-int native_aks_keybag_copyin(uint64_t uaddr, void *dst, size_t len) { return 0; }
-uint64_t native_aks_keybag_now_seconds(void) {
-    clock_sec_t sec = 0;
-    clock_nsec_t nsec = 0;
-    clock_get_system_nanotime(&sec, &nsec);
-    return static_cast<uint64_t>(sec);
-}
-void *native_aks_keybag_alloc_scratch(size_t bytes) {
+diff --git a/NativeKeyStoreEvents.cpp b/NativeKeyStoreEvents.cpp
+--- a/NativeKeyStoreEvents.cpp
++++ b/NativeKeyStoreEvents.cpp
+@@ -1,2 +1,2 @@
+ line1
+-line2
++line2-patched
 """
             )
-            aks.mkdir(parents=True)
-            (aks / "NativeKeyStoreEvents.cpp").write_text(
-                """\
-        case kSelVerifyPassword: {
-            if (!derived) {
-                rc = kIOReturnBadArgument;
-                break;
-            }
-            KeybagLockGuard guard;
-            rc = static_cast<IOReturn>(gKeybag.verifyWithPrepared(prep, cb));
-            break;
-        }
-        case kSelSaveBag: {
-"""
+            self.assertEqual(
+                lock_patches.apply_patch(repo, mini, (Path("NativeKeyStoreEvents.cpp"),)),
+                "applied",
             )
-            init_repo(device)
-            init_repo(aks)
-
-            report = patch.apply_patch(device, 128)
-            self.assertEqual(report["data_gib"], 108)
-            ksp = (device / "package/KeyStoreProbe.cpp").read_text()
-            self.assertIn("clock_get_calendar_nanotime(&sec, &nsec);", ksp)
-            self.assertNotIn("clock_get_system_nanotime(&sec, &nsec);", ksp)
-            events = (aks / "NativeKeyStoreEvents.cpp").read_text()
-            self.assertIn("gKeybag.unlockWithPrepared(prep, cb)", events)
-            self.assertIn("__atomic_store_n(&gSoftDeviceLocked, 0u, __ATOMIC_RELEASE);", events)
-            self.assertNotIn("gKeybag.verifyWithPrepared(prep, cb)", events)
-            self.assertEqual(lock_patches.main([str(device), str(unixnu)]), 0)
+            self.assertEqual(
+                lock_patches.apply_patch(repo, mini, (Path("NativeKeyStoreEvents.cpp"),)),
+                "already applied",
+            )
+            self.assertEqual((repo / "NativeKeyStoreEvents.cpp").read_text(), "line1\nline2-patched\n")
+            with self.assertRaises(lock_patches.PatchError):
+                lock_patches.apply_patch(repo, mini, (Path("Missing.cpp"),))
 
     def test_vroot_table_hash_matches_manifest_format(self) -> None:
         sys.path.insert(0, str(ROOT / "tools"))

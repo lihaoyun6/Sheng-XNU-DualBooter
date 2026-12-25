@@ -186,12 +186,10 @@ def apply_patch(device_dir: Path, partition_gib: int, data_gib: int | None = Non
         raise PatchError("patched macOS data_gib validation failed")
 
     # Workflows check out UniXNU next to the UniXNU-sheng device checkout; apply
-    # the lock-state source patches there before writing the partition changes.
+    # the AppleKeyStoreState patch there before writing the partition changes.
     unixnu_dir = device_dir.parent / "UniXNU"
-    if (device_dir / "package/KeyStoreProbe.cpp").is_file() and (
-        unixnu_dir / "drivers/AppleKeyStoreState/NativeKeyStoreEvents.cpp"
-    ).is_file():
-        if lock_patches.main([str(device_dir), str(unixnu_dir)]) != 0:
+    if (unixnu_dir / "drivers/AppleKeyStoreState/NativeKeyStoreEvents.cpp").is_file():
+        if lock_patches.main([str(unixnu_dir)]) != 0:
             raise PatchError("failed to apply fix-lock-state patches")
 
     # Check GitHub output format early too.
