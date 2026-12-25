@@ -14,6 +14,10 @@ EXPECTED_FILES = (
     Path("NativeKeyStoreEvents.cpp"),
     Path("NativeKeyStoreKeybag.h"),
 )
+DEVICE_PATCH = PATCH_DIR / "unixnu-sheng-aks-caller-uid.patch"
+DEVICE_EXPECTED_FILES = (
+    Path("package/KeyStoreProbe.cpp"),
+)
 
 
 class PatchError(RuntimeError):
@@ -52,6 +56,12 @@ def apply_patch(repo: Path, patch: Path, expected_files: tuple[Path, ...] = EXPE
     raise PatchError(
         f"patch does not apply cleanly to {repo}: {patch}\n{check.stderr.strip()}"
     )
+
+
+def apply_device_patch(device: Path, patch: Path = DEVICE_PATCH,
+                       expected_files: tuple[Path, ...] = DEVICE_EXPECTED_FILES) -> str:
+    """Add the board callback the driver's weak import needs on static arm64e links."""
+    return apply_patch(device, patch, expected_files)
 
 
 def main(argv: list[str] | None = None) -> int:

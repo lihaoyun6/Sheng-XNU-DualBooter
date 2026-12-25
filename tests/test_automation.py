@@ -79,6 +79,9 @@ class PatchUnixnuShengTests(unittest.TestCase):
         next_boot_patcher = mock.patch.object(next_boot_patches, "main", return_value=0)
         self._next_boot_patch_main = next_boot_patcher.start()
         self.addCleanup(next_boot_patcher.stop)
+        lock_device_patcher = mock.patch.object(lock_patches, "apply_device_patch", return_value="applied")
+        self._lock_device_patch = lock_device_patcher.start()
+        self.addCleanup(lock_device_patcher.stop)
 
     def test_geometry_and_patch_match_latest_board(self) -> None:
         for gib in (64, 128, 192):
@@ -146,6 +149,7 @@ class PatchUnixnuShengTests(unittest.TestCase):
                 [str(device.resolve()), "--unixnu", str((Path(tmp) / "UniXNU").resolve())]
             )
             self._next_boot_patch_main.assert_called_once_with([str(device.resolve())])
+            self._lock_device_patch.assert_called_once_with(device.resolve())
 
     def test_apply_patch_accepts_custom_unixnu_dir(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -226,6 +230,19 @@ class WorkflowAndScriptChecks(unittest.TestCase):
             "lock_patches.main([str(unixnu_dir)])",
             (ROOT / "tools/patch_unixnu_sheng.py").read_text(),
         )
+        self.assertIn(
+            "lock_patches.apply_device_patch(device_dir)",
+            (ROOT / "tools/patch_unixnu_sheng.py").read_text(),
+        )
+        device_patch_file = ROOT / "patches/fix-lock-state/unixnu-sheng-aks-caller-uid.patch"
+        self.assertTrue(device_patch_file.is_file())
+        device_patch_text = device_patch_file.read_text()
+        for marker in (
+            "diff --git a/package/KeyStoreProbe.cpp b/package/KeyStoreProbe.cpp",
+            'extern "C" unsigned kauth_getuid(void);',
+            "uint32_t native_aks_caller_uid(void) { return kauth_getuid(); }",
+        ):
+            self.assertIn(marker, device_patch_text)
 
         def init_repo(directory: Path, files: dict[str, str]) -> None:
             directory.mkdir(parents=True, exist_ok=True)
@@ -273,6 +290,34 @@ diff --git a/NativeKeyStoreEvents.cpp b/NativeKeyStoreEvents.cpp
             self.assertEqual((repo / "NativeKeyStoreEvents.cpp").read_text(), "line1\nline2-patched\n")
             with self.assertRaises(lock_patches.PatchError):
                 lock_patches.apply_patch(repo, mini, (Path("Missing.cpp"),))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "device"
+            init_repo(repo, {"package/KeyStoreProbe.cpp": "line1\nline2\n"})
+            mini = root / "mini-device.patch"
+            mini.write_text(
+                """\
+diff --git a/package/KeyStoreProbe.cpp b/package/KeyStoreProbe.cpp
+--- a/package/KeyStoreProbe.cpp
++++ b/package/KeyStoreProbe.cpp
+@@ -1,2 +1,2 @@
+ line1
+-line2
++line2-patched
+"""
+            )
+            self.assertEqual(
+                lock_patches.apply_device_patch(repo, mini, (Path("package/KeyStoreProbe.cpp"),)),
+                "applied",
+            )
+            self.assertEqual(
+                lock_patches.apply_device_patch(repo, mini, (Path("package/KeyStoreProbe.cpp"),)),
+                "already applied",
+            )
+            self.assertEqual((repo / "package/KeyStoreProbe.cpp").read_text(), "line1\nline2-patched\n")
+            with self.assertRaises(lock_patches.PatchError):
+                lock_patches.apply_device_patch(repo, mini, (Path("package/Missing.cpp"),))
 
     def test_battery_patch_wired_and_applies_idempotently(self) -> None:
         patch_file = ROOT / "patches/fix-battery-stats/sheng-battery-smartpack.patch"
