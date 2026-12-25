@@ -22,6 +22,7 @@ import sys
 import tomllib
 
 import apply_fix_lock_state_patches as lock_patches
+import apply_fix_battery_stats_patches as battery_patches
 
 MIB = 1 << 20
 GIB = 1 << 30
@@ -191,6 +192,10 @@ def apply_patch(device_dir: Path, partition_gib: int, data_gib: int | None = Non
     if (unixnu_dir / "drivers/AppleKeyStoreState/NativeKeyStoreEvents.cpp").is_file():
         if lock_patches.main([str(unixnu_dir)]) != 0:
             raise PatchError("failed to apply fix-lock-state patches")
+
+    # Apply the battery-fix patch to the UniXNU-sheng package before any writes.
+    if battery_patches.main([str(device_dir)]) != 0:
+        raise PatchError("failed to apply fix-battery-stats patches")
 
     # Check GitHub output format early too.
     report = {

@@ -8,10 +8,12 @@ import sys
 import tempfile
 import tomllib
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 
+import apply_fix_battery_stats_patches as battery_patches  # noqa: E402
 import apply_fix_lock_state_patches as lock_patches  # noqa: E402
 import patch_unixnu_sheng as patch  # noqa: E402
 
@@ -64,6 +66,11 @@ def reference_geometry(first: int, last: int, sector: int, gib: int) -> tuple[in
 
 
 class PatchUnixnuShengTests(unittest.TestCase):
+    def setUp(self) -> None:
+        patcher = mock.patch.object(battery_patches, "main", return_value=0)
+        self._battery_patch_main = patcher.start()
+        self.addCleanup(patcher.stop)
+
     def test_geometry_and_patch_match_latest_board(self) -> None:
         for gib in (64, 128, 192):
             with tempfile.TemporaryDirectory() as tmp:
@@ -119,6 +126,12 @@ class PatchUnixnuShengTests(unittest.TestCase):
                 patch.apply_patch(device, 128)
             header = (device / "drivers/ShengUfs/RootLayout.h").read_text()
             self.assertEqual(patch.patch_root_layout_text(header), header)
+
+    def test_apply_patch_invokes_battery_patch_helper(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            device = make_device(Path(tmp))
+            patch.apply_patch(device, 128)
+            self._battery_patch_main.assert_called_once_with([str(device.resolve())])
 
     def test_rejects_missing_or_duplicate_root_layout_line(self) -> None:
         with self.assertRaises(patch.PatchError):
@@ -226,6 +239,81 @@ diff --git a/NativeKeyStoreEvents.cpp b/NativeKeyStoreEvents.cpp
             self.assertEqual((repo / "NativeKeyStoreEvents.cpp").read_text(), "line1\nline2-patched\n")
             with self.assertRaises(lock_patches.PatchError):
                 lock_patches.apply_patch(repo, mini, (Path("Missing.cpp"),))
+
+    def test_battery_patch_wired_and_applies_idempotently(self) -> None:
+        patch_file = ROOT / "patches/fix-battery-stats/sheng-battery-smartpack.patch"
+        self.assertTrue(patch_file.is_file())
+        patch_text = patch_file.read_text()
+        for marker in (
+            "class AppleSmartBattery : public IOPMPowerSource",
+            "class AppleSmartBatteryPack : public IOService",
+            "OSDefineMetaClassAndStructors(AppleSmartBatteryPack, IOService)",
+            "AppleSmartBatteryPack published (ID=0 FeatureFlags=1024)",
+            "1ULL << 10",
+            'putNum("RemainingCapacity"',
+            'putNum("MaxCapacity"',
+            'putNum("AppleRawMaxCapacity"',
+            'putNum("DesignCapacity"',
+            'putNum("NominalChargeCapacity"',
+            'putNum("CycleCount"',
+            'putNum("Voltage"',
+            'putNum("AverageCurrent"',
+            'putNum("FullyCharged"',
+        ):
+            self.assertIn(marker, patch_text)
+        self.assertIn(
+            "battery_patches.main([str(device_dir)])",
+            (ROOT / "tools/patch_unixnu_sheng.py").read_text(),
+        )
+        helper = (ROOT / "tools/apply_fix_battery_stats_patches.py").read_text()
+        self.assertIn(
+            'PATCH = ROOT / "patches/fix-battery-stats/sheng-battery-smartpack.patch"',
+            helper,
+        )
+
+        def init_repo(directory: Path, files: dict[str, str]) -> None:
+            directory.mkdir(parents=True, exist_ok=True)
+            for rel, text in files.items():
+                target = directory / rel
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(text)
+            subprocess.run(["git", "-C", str(directory), "init", "-q"], check=True)
+            subprocess.run(["git", "-C", str(directory), "add", "-A"], check=True)
+            subprocess.run(
+                [
+                    "git", "-C", str(directory),
+                    "-c", "user.name=test", "-c", "user.email=test@example.com",
+                    "commit", "-qm", "init",
+                ],
+                check=True,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "sheng"
+            init_repo(repo, {"package/ShengBattery.cpp": "line1\nline2\n"})
+            mini = root / "mini.patch"
+            mini.write_text(
+                """\
+diff --git a/package/ShengBattery.cpp b/package/ShengBattery.cpp
+--- a/package/ShengBattery.cpp
++++ b/package/ShengBattery.cpp
+@@ -1,2 +1,2 @@
+ line1
+-line2
++line2-patched
+"""
+            )
+            self.assertEqual(battery_patches.apply_patch(repo, mini), "applied")
+            self.assertEqual(battery_patches.apply_patch(repo, mini), "already applied")
+            self.assertEqual(
+                (repo / "package/ShengBattery.cpp").read_text(),
+                "line1\nline2-patched\n",
+            )
+            with self.assertRaises(battery_patches.PatchError):
+                battery_patches.apply_patch(repo, mini, (Path("Missing.cpp"),))
 
     def test_vroot_table_hash_matches_manifest_format(self) -> None:
         sys.path.insert(0, str(ROOT / "tools"))
