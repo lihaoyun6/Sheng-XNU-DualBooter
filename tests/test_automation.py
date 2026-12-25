@@ -347,6 +347,7 @@ diff --git a/package/ShengBattery.cpp b/package/ShengBattery.cpp
             "NATIVE_OWNER_COMBINED_DATA=1",
             "DBRDISK1 version 2",
             "len(data_identities)",
+            "seed_mod.new_volume(work / 'scratch.cdr', '2g') as scratch",
             "top->mnt_vnodecovered->v_mount->mnt_flag & MNT_ROOTFS",
             "flags |= MNT_UNION",
             "base_vol == NULL",

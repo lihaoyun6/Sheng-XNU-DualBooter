@@ -91,10 +91,10 @@ index d4e2b65..e353691 100644
      if not ufs_source.is_file():
 diff --git a/scripts/make-macos-combined-seed.py b/scripts/make-macos-combined-seed.py
 new file mode 100755
-index 0000000..eabcd14
+index 0000000..89d1a3f
 --- /dev/null
 +++ b/scripts/make-macos-combined-seed.py
-@@ -0,0 +1,366 @@
+@@ -0,0 +1,373 @@
 +#!/usr/bin/env python3
 +"""Create an owner Combined Data delta seed from a read-only macOS OS disk image.
 +
@@ -407,33 +407,40 @@ index 0000000..eabcd14
 +            mount.mkdir()
 +            run('diskutil', 'mount', '-mountOptions', 'owners', '-mountPoint', str(mount), data_device)
 +            try:
-+                with seed_mod.os_mount(args.os) as os_mount:
++                with seed_mod.os_mount(args.os) as os_mount, \
++                        seed_mod.new_volume(work / 'scratch.cdr', '2g') as scratch:
 +                    template = os_mount / seed_mod.TEMPLATE
 +                    if not (template / 'private/var').is_dir():
 +                        raise SystemExit(f'no {seed_mod.TEMPLATE} template in the OS image')
-+                    seed_mod.copy_template(template, mount)
++                    # Prepare on a scratch volume first, then copy only the live result into the
++                    # Data volume.  Replacing the full template with links directly in the combined
++                    # image would leave the replaced file blocks (about 0.8 GiB) as dead nonzero
++                    # pages in the delta seed and exceed the packed-RAM-disk 256 MiB bound.
++                    seed_mod.copy_template(template, scratch)
 +                    if args.skip_setup:
-+                        done_file = mount / 'private/var/db/.AppleSetupDone'
++                        done_file = scratch / 'private/var/db/.AppleSetupDone'
 +                        done_file.touch()
 +                        os.chown(done_file, 0, 0)
 +                        done_file.chmod(0o644)
 +                    if args.user:
-+                        seed_mod.add_user(mount / seed_mod.DSLOCAL, *args.user.split(':', 1),
++                        seed_mod.add_user(scratch / seed_mod.DSLOCAL, *args.user.split(':', 1),
 +                                          real_name=args.real_name)
-+                    seed_mod.link_template_directories(mount)
-+                    kept, linked = seed_mod.link_template_files(mount)
++                    seed_mod.link_template_directories(scratch)
++                    kept, linked = seed_mod.link_template_files(scratch)
 +                    if args.skip_setup:
 +                        seed_mod.write_root(
-+                            mount / seed_mod.SETUP_SKIP,
++                            scratch / seed_mod.SETUP_SKIP,
 +                            plistlib.dumps({'SkipSetupItems': seed_mod.SETUP_SKIP_ITEMS}, fmt=plistlib.FMT_XML),
 +                            0o644,
 +                        )
 +                    if args.user:
-+                        seed_mod.add_home(template, mount, args.user.split(':', 1)[0])
++                        seed_mod.add_home(template, scratch, args.user.split(':', 1)[0])
 +                    if args.keyboard_type:
-+                        seed_mod.add_keyboard_types(mount, args.keyboard_type)
++                        seed_mod.add_keyboard_types(scratch, args.keyboard_type)
 +                    if args.auto_login:
-+                        seed_mod.add_auto_login(mount, *args.user.split(':', 1))
++                        seed_mod.add_auto_login(scratch, *args.user.split(':', 1))
++                    seed_mod.remove_volume_logs(scratch)
++                    subprocess.run(['ditto', str(scratch), str(mount)], check=True)
 +                    seed_mod.remove_volume_logs(mount)
 +                    print(f'{kept} template files copied, {linked} linked to /{seed_mod.TEMPLATE}, '
 +                          f'{len(seed_mod.READONLY)} directories linked', file=sys.stderr, flush=True)
