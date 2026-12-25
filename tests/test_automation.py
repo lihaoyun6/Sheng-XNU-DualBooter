@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import tomllib
@@ -11,6 +12,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 
+import apply_fix_lock_state_patches as lock_patches  # noqa: E402
 import patch_unixnu_sheng as patch  # noqa: E402
 
 # Representative of the latest UniXNU-sheng board.toml layout: the top-level
@@ -154,7 +156,79 @@ class WorkflowAndScriptChecks(unittest.TestCase):
         self.assertIn("tools/patch_unixnu_sheng.py", build)
         self.assertIn("scripts/package.sh", build)
         self.assertIn("tools/build_dualboot_images.py", build)
+        self.assertIn('tools/apply_fix_lock_state_patches.py" "$DEVICE" "$UNIXNU_PATH"', build)
         self.assertTrue((ROOT / "scripts/fetch-unixnu-sheng.sh").is_file())
+
+    def test_lock_state_patches_wired_and_apply_idempotently(self) -> None:
+        for name in (
+            "unixnu-sheng-keybag-calendar-time.patch",
+            "applekeystorestate-verify-unlock.patch",
+        ):
+            self.assertTrue((ROOT / "patches/fix-lock-state" / name).is_file())
+
+        def init_repo(directory: Path) -> None:
+            subprocess.run(["git", "-C", str(directory), "init", "-q"], check=True)
+            subprocess.run(["git", "-C", str(directory), "add", "-A"], check=True)
+            subprocess.run(
+                [
+                    "git", "-C", str(directory),
+                    "-c", "user.name=test", "-c", "user.email=test@example.com",
+                    "commit", "-qm", "init",
+                ],
+                check=True,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            device = root / "device"
+            unixnu = root / "UniXNU"
+            aks = unixnu / "drivers/AppleKeyStoreState"
+            (device / "package").mkdir(parents=True)
+            (device / "drivers/ShengUfs").mkdir(parents=True)
+            (device / "board.toml").write_text(BOARD_TOML)
+            (device / "drivers/ShengUfs/RootLayout.h").write_text(ROOT_LAYOUT_H)
+            (device / "package/KeyStoreProbe.cpp").write_text(
+                """\
+int native_aks_keybag_copyin(uint64_t uaddr, void *dst, size_t len) { return 0; }
+uint64_t native_aks_keybag_now_seconds(void) {
+    clock_sec_t sec = 0;
+    clock_nsec_t nsec = 0;
+    clock_get_system_nanotime(&sec, &nsec);
+    return static_cast<uint64_t>(sec);
+}
+void *native_aks_keybag_alloc_scratch(size_t bytes) {
+"""
+            )
+            aks.mkdir(parents=True)
+            (aks / "NativeKeyStoreEvents.cpp").write_text(
+                """\
+        case kSelVerifyPassword: {
+            if (!derived) {
+                rc = kIOReturnBadArgument;
+                break;
+            }
+            KeybagLockGuard guard;
+            rc = static_cast<IOReturn>(gKeybag.verifyWithPrepared(prep, cb));
+            break;
+        }
+        case kSelSaveBag: {
+"""
+            )
+            init_repo(device)
+            init_repo(aks)
+
+            report = patch.apply_patch(device, 128)
+            self.assertEqual(report["data_gib"], 108)
+            ksp = (device / "package/KeyStoreProbe.cpp").read_text()
+            self.assertIn("clock_get_calendar_nanotime(&sec, &nsec);", ksp)
+            self.assertNotIn("clock_get_system_nanotime(&sec, &nsec);", ksp)
+            events = (aks / "NativeKeyStoreEvents.cpp").read_text()
+            self.assertIn("gKeybag.unlockWithPrepared(prep, cb)", events)
+            self.assertIn("__atomic_store_n(&gSoftDeviceLocked, 0u, __ATOMIC_RELEASE);", events)
+            self.assertNotIn("gKeybag.verifyWithPrepared(prep, cb)", events)
+            self.assertEqual(lock_patches.main([str(device), str(unixnu)]), 0)
 
     def test_vroot_table_hash_matches_manifest_format(self) -> None:
         sys.path.insert(0, str(ROOT / "tools"))

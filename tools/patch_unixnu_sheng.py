@@ -21,6 +21,8 @@ import re
 import sys
 import tomllib
 
+import apply_fix_lock_state_patches as lock_patches
+
 MIB = 1 << 20
 GIB = 1 << 30
 ROOT_RESERVE_GIB = 20
@@ -182,6 +184,15 @@ def apply_patch(device_dir: Path, partition_gib: int, data_gib: int | None = Non
     value = macos.get("payload", {}).get("runtime", {}).get("data_gib")
     if value is not None and value != data_gib:
         raise PatchError("patched macOS data_gib validation failed")
+
+    # Workflows check out UniXNU next to the UniXNU-sheng device checkout; apply
+    # the lock-state source patches there before writing the partition changes.
+    unixnu_dir = device_dir.parent / "UniXNU"
+    if (device_dir / "package/KeyStoreProbe.cpp").is_file() and (
+        unixnu_dir / "drivers/AppleKeyStoreState/NativeKeyStoreEvents.cpp"
+    ).is_file():
+        if lock_patches.main([str(device_dir), str(unixnu_dir)]) != 0:
+            raise PatchError("failed to apply fix-lock-state patches")
 
     # Check GitHub output format early too.
     report = {

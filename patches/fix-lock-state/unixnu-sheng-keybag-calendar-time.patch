@@ -1,0 +1,14 @@
+diff --git a/package/KeyStoreProbe.cpp b/package/KeyStoreProbe.cpp
+index fbf07d5..37268d0 100644
+--- a/package/KeyStoreProbe.cpp
++++ b/package/KeyStoreProbe.cpp
+@@ -178,7 +178,8 @@ int native_aks_keybag_copyin(uint64_t uaddr, void *dst, size_t len) {
+ uint64_t native_aks_keybag_now_seconds(void) {
+     clock_sec_t sec = 0;
+     clock_nsec_t nsec = 0;
+-    clock_get_system_nanotime(&sec, &nsec);
++    // Keybag backoff timestamps persist across reboots, so use calendar time rather than boot uptime.
++    clock_get_calendar_nanotime(&sec, &nsec);
+     return static_cast<uint64_t>(sec);
+ }
+ void *native_aks_keybag_alloc_scratch(size_t bytes) {

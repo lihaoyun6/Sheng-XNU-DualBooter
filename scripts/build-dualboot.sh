@@ -186,6 +186,8 @@ UNIXNU_PATH="$(cd "$UNIXNU_PATH" && pwd)"
 NATIVEMETAL_PATH="$(cd "$NATIVEMETAL_PATH" && pwd)"
 UEFI_PATH="$(cd "$UEFI_PATH" && pwd)"
 
+python3 "$ROOT/tools/apply_fix_lock_state_patches.py" "$DEVICE" "$UNIXNU_PATH"
+
 patch_args=("$DEVICE" --partition-gib "$PARTITION_GIB" --report "$WORK_DIR/unixnu-patch.json" \
             --github-output "$WORK_DIR/unixnu-patch.env")
 if [ -n "$DATA_GIB" ]; then
