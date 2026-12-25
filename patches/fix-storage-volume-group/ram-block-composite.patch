@@ -63,7 +63,7 @@ index be03abd..f5dcbfe 100644
  static uint64_t directDiskIO(const Seed &seed, persist::Overlay &ov, Store &store, uint8_t *stage, uint32_t stagePages, bool write,
                               uint64_t offset, uint64_t length, Buf &buf, bool *storeError, Commit &commit)
 diff --git a/NativeRamBlock.cpp b/NativeRamBlock.cpp
-index 1e6c5cf..75be1d8 100644
+index 1e6c5cf..51ff96c 100644
 --- a/NativeRamBlock.cpp
 +++ b/NativeRamBlock.cpp
 @@ -68,6 +68,41 @@ volatile uint64_t native_data_persist_pages = 0, native_data_persist_loaded = 0,
@@ -91,9 +91,9 @@ index 1e6c5cf..75be1d8 100644
 +    if (!active) return true;
 +    const uint64_t at = index * 4096;
 +    if (at >= bytes) return true;
++#if defined(NATIVE_OWNER_COMBINED_DATA) && NATIVE_OWNER_COMBINED_DATA
 +    const uint64_t left = bytes - at;
 +    const uint32_t n = static_cast<uint32_t>(left >= 4096 ? 4096 : left);
-+#if defined(NATIVE_OWNER_COMBINED_DATA) && NATIVE_OWNER_COMBINED_DATA
 +    if (!&native_ufs_owner_base_read || !native_ufs_owner_base_read(at, n, scratch)) return false;
 +    if (n < 4096) memset(scratch + n, 0, 4096 - n);
 +    *out = scratch;
