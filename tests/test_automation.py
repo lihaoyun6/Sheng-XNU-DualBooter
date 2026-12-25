@@ -453,7 +453,18 @@ diff --git a/package/ShengBattery.cpp b/package/ShengBattery.cpp
             "gOwnerCombinedSeed",
         ):
             self.assertIn(marker, ufs)
-        self.assertIn("native_ram_block_authenticates", device_patch.read_text())
+        device = device_patch.read_text()
+        self.assertIn("native_ram_block_authenticates", device)
+        for marker in (
+            "patches/xnu-12377/sheng-startup-failure-log.patch",
+            "native_owner_data_diag",
+            'offline scratch Data mount failed: %d (%s)',
+        ):
+            self.assertIn(marker, device)
+        self.assertIn(
+            Path("patches/xnu-12377/sheng-startup-failure-log.patch"),
+            storage_patches.DEVICE_FILES,
+        )
         self.assertIn(
             Path("DarwinBootPkg/Driver/PackedRamdisk.h"),
             storage_patches.DARWINBOOT_FILES,

@@ -45,7 +45,10 @@ DARWINBOOT_FILES = (
 )
 RAM_FILES = (Path("NativeRamBlock.cpp"), Path("DirectDisk.h"), Path("SparseDisk.h"))
 UFS_FILES = (Path("NativeUfs.cpp"),)
-DEVICE_FILES = (Path("package/SourceRootBinding.cpp"),)
+DEVICE_FILES = (
+    Path("package/SourceRootBinding.cpp"),
+    Path("patches/xnu-12377/sheng-startup-failure-log.patch"),
+)
 
 OLD_SEED_TOOL = '"scripts/make-macos-data-seed.py"'
 NEW_SEED_TOOL = '"scripts/make-macos-combined-seed.py"'
