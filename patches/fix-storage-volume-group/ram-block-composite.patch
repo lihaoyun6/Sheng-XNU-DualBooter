@@ -63,7 +63,7 @@ index be03abd..f5dcbfe 100644
  static uint64_t directDiskIO(const Seed &seed, persist::Overlay &ov, Store &store, uint8_t *stage, uint32_t stagePages, bool write,
                               uint64_t offset, uint64_t length, Buf &buf, bool *storeError, Commit &commit)
 diff --git a/NativeRamBlock.cpp b/NativeRamBlock.cpp
-index 1e6c5cf..51ff96c 100644
+index 1e6c5cf..29256e9 100644
 --- a/NativeRamBlock.cpp
 +++ b/NativeRamBlock.cpp
 @@ -68,6 +68,41 @@ volatile uint64_t native_data_persist_pages = 0, native_data_persist_loaded = 0,
@@ -222,7 +222,127 @@ index 1e6c5cf..51ff96c 100644
    if (flushCall) { thread_call_cancel_wait(flushCall); thread_call_free(flushCall); flushCall = nullptr; }
    if (dirtyBits) { IOFree(dirtyBits, dirtyBytes); dirtyBits = nullptr; dirtyBytes = 0; overlay.dirty = nullptr; }
    if (overlayBits) { IOFree(overlayBits, persist::bitmapBlocks(sparse.bytes / 4096) * persist::kBlock); overlayBits = nullptr; }
-@@ -739,6 +817,18 @@ static int selectVolumeSeed(const char *uuid, dev_t *device, char *path, size_t
+@@ -680,24 +758,70 @@ void NativeRamBlock::free()
+   IOBlockStorageDevice::free();
+ }
+ 
++// The last native_ram_block_volume_seed() lookup failure, for kern_exec's owner Data panic
++// (native_ram_block_volume_seed_diag): which IOMedia matched, its BSD/provider, or the volumes seen.
++static char volumeSeedDiagnostic[384] = "not queried";
++
++static void describeVolumeMedia(void)
++{
++  int used = snprintf(volumeSeedDiagnostic, sizeof(volumeSeedDiagnostic), "no matching IOMedia; present:");
++  OSDictionary *matching = IOService::serviceMatching("IOMedia");
++  OSIterator *iterator = matching ? IOService::getMatchingServices(matching) : nullptr;
++  if (matching) matching->release();
++  unsigned count = 0, listed = 0;
++  while (iterator) {
++    IOService *media = OSDynamicCast(IOService, iterator->getNextObject());
++    if (!media) break;
++    ++count;
++    OSString *identity = OSDynamicCast(OSString, media->getProperty("UUID"));
++    OSString *name = OSDynamicCast(OSString, media->getProperty(kIOBSDNameKey));
++    if (identity && listed < 3 && used < (int)sizeof(volumeSeedDiagnostic) - 64) {
++      used += snprintf(volumeSeedDiagnostic + used, sizeof(volumeSeedDiagnostic) - used, " %s=%s",
++                       name ? name->getCStringNoCopy() : "?", identity->getCStringNoCopy());
++      ++listed;
++    }
++  }
++  if (iterator) iterator->release();
++  if (used < (int)sizeof(volumeSeedDiagnostic) - 24)
++    snprintf(volumeSeedDiagnostic + used, sizeof(volumeSeedDiagnostic) - used, " (n=%u)", count);
++}
++
++extern "C" const char *native_ram_block_volume_seed_diag(void)
++{
++  return volumeSeedDiagnostic;
++}
++
+ static int selectVolumeSeed(const char *uuid, dev_t *device, char *path, size_t size,
+     uint64_t *seedBase,uint64_t *seedBytes,uint8_t seedDigest[32])
+ {
+-  if (!uuid || strlen(uuid) != 36 || !device || !path || size < 6) return 0;
++  snprintf(volumeSeedDiagnostic, sizeof(volumeSeedDiagnostic), "not queried");
++  if (!uuid || strlen(uuid) != 36 || !device || !path || size < 6) {
++    snprintf(volumeSeedDiagnostic, sizeof(volumeSeedDiagnostic), "invalid lookup arguments");
++    return 0;
++  }
+   *device = NODEV;
+   path[0] = 0;
+   OSDictionary *matching = IOService::serviceMatching("IOMedia");
+   OSDictionary *properties = OSDictionary::withCapacity(1);
+   OSString *wanted = OSString::withCString(uuid);
+   if (!matching || !properties || !wanted) {
++    snprintf(volumeSeedDiagnostic, sizeof(volumeSeedDiagnostic), "IOMedia match allocation failed");
+     OSSafeReleaseNULL(wanted); OSSafeReleaseNULL(properties); OSSafeReleaseNULL(matching);
+     return 0;
+   }
+   bool ready = properties->setObject("UUID", wanted) && matching->setObject("IOPropertyMatch", properties);
+   wanted->release(); properties->release();
+-  OSIterator *iterator = ready ? IOService::getMatchingServices(matching) : nullptr;
++  if (!ready) {
++    snprintf(volumeSeedDiagnostic, sizeof(volumeSeedDiagnostic), "IOPropertyMatch setup failed");
++    matching->release();
++    return 0;
++  }
++  OSIterator *iterator = IOService::getMatchingServices(matching);
+   matching->release();
+-  if (!iterator) return 0;
++  if (!iterator) {
++    snprintf(volumeSeedDiagnostic, sizeof(volumeSeedDiagnostic), "no IOMedia lookup iterator");
++    return 0;
++  }
+   bool selected = false;
+   unsigned matches = 0;
+   dev_t candidate = NODEV;
+@@ -713,21 +837,42 @@ static int selectVolumeSeed(const char *uuid, dev_t *device, char *path, size_t
+     OSNumber *mnr = OSDynamicCast(OSNumber, media->getProperty(kIOBSDMinorKey));
+     if (!identity || strcmp(identity->getCStringNoCopy(), uuid) || !name || !mjr || !mnr ||
+         !name->getLength() || name->getLength() >= sizeof(candidatePath) - 6 || name->getLength() >= size - 6 ||
+-        mjr->unsigned64BitValue() > 255 || mnr->unsigned64BitValue() > 0xffffff) continue;
++        mjr->unsigned64BitValue() > 255 || mnr->unsigned64BitValue() > 0xffffff) {
++      snprintf(volumeSeedDiagnostic, sizeof(volumeSeedDiagnostic),
++               "matched media has bad properties: uuid=%s bsd=%s",
++               identity ? identity->getCStringNoCopy() : "-", name ? name->getCStringNoCopy() : "-");
++      continue;
++    }
+     unsigned depth = 0;
++    bool sawRam = false;
+     for (IOService *provider = media; provider && depth++ < 64; provider = provider->getProvider()) {
+       NativeRamBlock *ram = OSDynamicCast(NativeRamBlock, provider);
+       if (!ram) continue;
++      sawRam = true;
+       ram->attachStore();
+-      if (!ram->seedInfo(&base,&bytes,hash)) continue;
++      if (!ram->seedInfo(&base,&bytes,hash)) {
++        snprintf(volumeSeedDiagnostic, sizeof(volumeSeedDiagnostic),
++                 "media %s on NativeRamBlock not ready", name->getCStringNoCopy());
++        continue;
++      }
+       candidate = static_cast<dev_t>(makedev(mjr->unsigned32BitValue(), mnr->unsigned32BitValue()));
+       snprintf(candidatePath, sizeof(candidatePath), "/dev/%s", name->getCStringNoCopy());
+       selected = true;
++      snprintf(volumeSeedDiagnostic, sizeof(volumeSeedDiagnostic), "selected %s", candidatePath);
+       break;
+     }
++    if (!selected && !sawRam) {
++      snprintf(volumeSeedDiagnostic, sizeof(volumeSeedDiagnostic),
++               "media %s provider chain lacks NativeRamBlock", name->getCStringNoCopy());
++    }
+   }
+   iterator->release();
+-  if (!selected || matches != 1) return 0;
++  if (!selected || matches != 1) {
++    if (matches == 0) describeVolumeMedia();
++    else if (matches > 1)
++      snprintf(volumeSeedDiagnostic, sizeof(volumeSeedDiagnostic), "ambiguous: %u IOMedia have UUID %s", matches, uuid);
++    return 0;
++  }
+   *device = candidate;
+   strlcpy(path, candidatePath, size);
+   if(seedBase)*seedBase=base;
+@@ -739,6 +884,18 @@ static int selectVolumeSeed(const char *uuid, dev_t *device, char *path, size_t
  extern "C" int native_ram_block_volume_device(const char *uuid,dev_t *device,char *path,size_t size) {
    return selectVolumeSeed(uuid,device,path,size,nullptr,nullptr,nullptr);
  }

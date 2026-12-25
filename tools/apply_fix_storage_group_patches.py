@@ -32,6 +32,7 @@ DEVICE_PATCH = PATCH_DIR / "unixnu-sheng-composite.patch"
 CORE_FILES = (
     Path("scripts/build-sheng-source-storage.py"),
     Path("scripts/unixnu/runtime.py"),
+    Path("profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-owner-data-firmlinks.patch"),
     Path("profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-union-one-volume.patch"),
     Path("profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-droidvm-k27-parity.patch"),
     Path("profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-owner-volume-group.patch"),

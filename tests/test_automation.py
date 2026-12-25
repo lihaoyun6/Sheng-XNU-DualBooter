@@ -415,6 +415,9 @@ diff --git a/package/ShengBattery.cpp b/package/ShengBattery.cpp
             "flags |= MNT_UNION",
             "base_vol == NULL",
             "native_union_identity(base) == base && native_union_identity(top) == base",
+            "macos-owner-data-firmlinks.patch",
+            "native_owner_data_diag",
+            "native_ram_block_volume_seed_diag",
         ):
             self.assertIn(marker, core)
         darwin = darwin_patch.read_text()
@@ -433,6 +436,9 @@ diff --git a/package/ShengBattery.cpp b/package/ShengBattery.cpp
             "ramU32(p+8)!=1 && ramU32(p+8)!=2",
             "native_ram_block_authenticates",
             "SHNGCOMB1",
+            "native_ram_block_volume_seed_diag",
+            "describeVolumeMedia",
+            "volumeSeedDiagnostic",
         ):
             self.assertIn(marker, ram)
         ufs = ufs_patch.read_text()
@@ -454,6 +460,10 @@ diff --git a/package/ShengBattery.cpp b/package/ShengBattery.cpp
         )
         self.assertIn(
             Path("profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-union-shutdown.patch"),
+            storage_patches.CORE_FILES,
+        )
+        self.assertIn(
+            Path("profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-owner-data-firmlinks.patch"),
             storage_patches.CORE_FILES,
         )
         self.assertIn(
