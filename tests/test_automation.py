@@ -35,6 +35,11 @@ name = "sheng"
 [payload.runtime]
 data_gib = 215
 
+["os_overrides"."macos-27.3-26C5035r"."payload"]
+"text_fixups" = [
+  "kept,000,00000000,00000000",
+]
+
 ["os_overrides"."macos-27.3-26C5035r"."payload"."runtime"]
 # keep this comment
 "data_gib" = 210
