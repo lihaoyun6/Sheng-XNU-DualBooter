@@ -182,7 +182,7 @@ class WorkflowAndScriptChecks(unittest.TestCase):
         self.assertTrue((ROOT / "scripts/fetch-unixnu-sheng.sh").is_file())
 
     def test_lock_state_patches_wired_and_apply_idempotently(self) -> None:
-        patch_file = ROOT / "patches/fix-lock-state/applekeystorestate-pr10.patch"
+        patch_file = ROOT / "patches/fix-lock-state/applekeystorestate-pr11.patch"
         self.assertTrue(patch_file.is_file())
         self.assertFalse((ROOT / "patches/fix-lock-state/applekeystorestate-verify-unlock.patch").exists())
         self.assertFalse((ROOT / "patches/fix-lock-state/unixnu-sheng-keybag-calendar-time.patch").exists())
@@ -190,9 +190,14 @@ class WorkflowAndScriptChecks(unittest.TestCase):
         for marker in (
             "args->scalarInput[2] != 0",
             "args->scalarInput[4] != 0",
-            "startBackoffLocked",
             "mapVersion1Class",
             "classAvailable",
+            "native_aks_caller_uid",
+            "native_aks_user_passcode_kernel",
+            "native_aks_list_passcode_users_kernel",
+            "kUserOpSet",
+            "kSlotVersionUsers",
+            "hasUsers",
         ):
             self.assertIn(marker, patch_text)
         build = (ROOT / "scripts/build-dualboot.sh").read_text()

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Apply the fix-lock-state AppleKeyStoreState patches to a UniXNU checkout."""
+"""Apply the fix-lock-state AppleKeyStoreState PR #11 patches to a UniXNU checkout."""
 from __future__ import annotations
 
 import argparse
@@ -9,7 +9,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 PATCH_DIR = ROOT / "patches/fix-lock-state"
-PATCH = PATCH_DIR / "applekeystorestate-pr10.patch"
+PATCH = PATCH_DIR / "applekeystorestate-pr11.patch"
 EXPECTED_FILES = (
     Path("NativeKeyStoreEvents.cpp"),
     Path("NativeKeyStoreKeybag.h"),
