@@ -24,6 +24,7 @@ import tomllib
 import apply_fix_lock_state_patches as lock_patches
 import apply_fix_battery_stats_patches as battery_patches
 import apply_fix_storage_group_patches as storage_patches
+import apply_fix_next_boot_patches as next_boot_patches
 
 MIB = 1 << 20
 GIB = 1 << 30
@@ -203,6 +204,10 @@ def apply_patch(device_dir: Path, partition_gib: int, data_gib: int | None = Non
     # RamBlock submodule and the device/ShengUfs repositories.
     if storage_patches.main([str(device_dir), "--unixnu", str(unixnu_dir)]) != 0:
         raise PatchError("failed to apply fix-storage-volume-group patches")
+
+    # Apply the next-boot selector sysctl/bootflag patch to the device package.
+    if next_boot_patches.main([str(device_dir)]) != 0:
+        raise PatchError("failed to apply fix-next-boot patches")
 
     # Check GitHub output format early too.
     report = {

@@ -1,0 +1,172 @@
+diff --git a/package/BootReset.c b/package/BootReset.c
+index b801702..c5df0b6 100644
+--- a/package/BootReset.c
++++ b/package/BootReset.c
+@@ -8,6 +8,9 @@
+ #include <IOKit/IOPlatformExpert.h>
+ #include <kern/sched.h>
+ #include <pexpert/pexpert.h>
++#include <sys/errno.h>
++#include <sys/kauth.h>
++#include <sys/sysctl.h>
+ #include "BootResetCore.h"
+ #if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
+ #include "BootPower.h"
+@@ -248,3 +251,74 @@ int boot_reset_bootloader(char *text, unsigned cap) {
+   psci(PsciSystemReset, 0);
+   return 99;   // SYSTEM_RESET returned
+ }
++
++// One-shot next-boot selector flag in the same PMIC SDAM page as the reboot reason (cell 0x49, read
++// by the DualBooter selector before it picks Android/HyperOS or the macOS UEFI payload). Read and
++// update it through the arbiter's SDAM APID, leaving every value not owned by this contract alone.
++int unixnu_bootflag_read(unsigned *value) {
++  struct reset_maps m;
++  uint8_t cell = 0;
++  if (!value) return 1;
++  int rc = open_maps(&m, 0);
++  if (!rc) rc = br_read8(m.obs, &m.a, m.f.apid, BR_BOOTFLAG_CELL, &cell);
++  unmap_all(&m);
++  if (rc) return 10 + rc;
++  *value = cell;
++  return 0;
++}
++
++int unixnu_bootflag_apply(unsigned req) {
++  struct reset_maps m;
++  uint8_t before = 0, after = 0;
++  unsigned next = 0;
++  if (req < BR_BOOTFLAG_REQ_ONCE_ANDROID || req > BR_BOOTFLAG_REQ_RESET) return 1;
++  int rc = open_maps(&m, 1);
++  if (rc) {
++    unmap_all(&m);
++    return 2;
++  }
++  if (m.f.owner != m.a.ee) {
++    unmap_all(&m);
++    return 5;
++  }
++  rc = br_read8(m.obs, &m.a, m.f.apid, BR_BOOTFLAG_CELL, &before);
++  if (rc) {
++    unmap_all(&m);
++    return 10 + rc;
++  }
++  if (br_bootflag_apply(before, (int)req, &next) != 0) {
++    unmap_all(&m);
++    return 7;
++  }
++  rc = br_write8(m.chn, m.f.apid, BR_BOOTFLAG_CELL, (uint8_t)next);
++  if (rc) {
++    unmap_all(&m);
++    return 20 + rc;
++  }
++  rc = br_read8(m.obs, &m.a, m.f.apid, BR_BOOTFLAG_CELL, &after);
++  unmap_all(&m);
++  if (rc) return 30 + rc;
++  return after == (uint8_t)next ? 0 : 40;
++}
++
++SYSCTL_DECL(_kern);
++static int
++unixnu_next_boot SYSCTL_HANDLER_ARGS
++{
++#pragma unused(arg1, arg2)
++  if (!req->newptr) {
++    unsigned flag = 0;
++    if (unixnu_bootflag_read(&flag) != 0) return EIO;
++    int value = (int)flag;
++    return sysctl_handle_int(oidp, &value, 0, req);
++  }
++  if (kauth_cred_getuid(kauth_cred_get()) != 0) return EPERM;
++  int value = 0;
++  const int error = sysctl_handle_int(oidp, &value, 0, req);
++  if (error) return error;
++  if (value < BR_BOOTFLAG_REQ_ONCE_ANDROID || value > BR_BOOTFLAG_REQ_RESET) return EINVAL;
++  return unixnu_bootflag_apply((unsigned)value) == 0 ? 0 : EIO;
++}
++SYSCTL_PROC(_kern, OID_AUTO, unixnu_next_boot, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
++            NULL, 0, unixnu_next_boot, "I",
++            "Next boot target: 1 once Android, 2 once macOS, 3 clear once, 4 default Android, 5 default macOS, 6 reset");
+diff --git a/package/BootResetCore.h b/package/BootResetCore.h
+index d0f6caa..7ca5dac 100644
+--- a/package/BootResetCore.h
++++ b/package/BootResetCore.h
+@@ -84,4 +84,40 @@ static inline int br_set_bootloader(volatile uint32_t *obs, volatile uint32_t *c
+   if (rc) return 30 + rc;
+   return *after == next ? 0 : 40;
+ }
++// One-shot boot selector flag in the same SDAM page (selector firmware/selector/bootflag.h): 0x00 or
++// 0xA0 | bits (bit 0 once Android, bit 1 once macOS, bit 2 default Android, bits 3..7 magic).
++// The selector consumes a once bit before branching and clears it; a writer only touches 0x00 or our values.
++enum {
++  BR_BOOTFLAG_CELL = 0x49,
++  BR_BOOTFLAG_MAGIC = 0xa0, BR_BOOTFLAG_MAGIC_MASK = 0xf8,
++  BR_BOOTFLAG_ONCE_ANDROID = 0x01, BR_BOOTFLAG_ONCE_MACOS = 0x02,
++  BR_BOOTFLAG_DEFAULT_ANDROID = 0x04, BR_BOOTFLAG_ONCE_MASK = 0x03,
++  BR_BOOTFLAG_REQ_ONCE_ANDROID = 1, BR_BOOTFLAG_REQ_ONCE_MACOS = 2,
++  BR_BOOTFLAG_REQ_ONCE_CLEAR = 3, BR_BOOTFLAG_REQ_DEFAULT_ANDROID = 4,
++  BR_BOOTFLAG_REQ_DEFAULT_MACOS = 5, BR_BOOTFLAG_REQ_RESET = 6
++};
++static inline int br_bootflag_ours(unsigned v) {
++  if (v == 0) return 1;
++  if ((v & BR_BOOTFLAG_MAGIC_MASK) != BR_BOOTFLAG_MAGIC) return 0;
++  return (v & BR_BOOTFLAG_ONCE_MASK) != BR_BOOTFLAG_ONCE_MASK;
++}
++static inline unsigned br_bootflag_encode(unsigned bits) {
++  bits &= BR_BOOTFLAG_ONCE_MASK | BR_BOOTFLAG_DEFAULT_ANDROID;
++  return bits ? (BR_BOOTFLAG_MAGIC | bits) : 0u;
++}
++static inline int br_bootflag_apply(unsigned old, int req, unsigned *out) {
++  if (!out || !br_bootflag_ours(old)) return -1;
++  unsigned bits = old ? (old & (BR_BOOTFLAG_ONCE_MASK | BR_BOOTFLAG_DEFAULT_ANDROID)) : 0u;
++  switch (req) {
++  case BR_BOOTFLAG_REQ_ONCE_ANDROID: bits = (bits & ~BR_BOOTFLAG_ONCE_MASK) | BR_BOOTFLAG_ONCE_ANDROID; break;
++  case BR_BOOTFLAG_REQ_ONCE_MACOS: bits = (bits & ~BR_BOOTFLAG_ONCE_MASK) | BR_BOOTFLAG_ONCE_MACOS; break;
++  case BR_BOOTFLAG_REQ_ONCE_CLEAR: bits &= ~BR_BOOTFLAG_ONCE_MASK; break;
++  case BR_BOOTFLAG_REQ_DEFAULT_ANDROID: bits |= BR_BOOTFLAG_DEFAULT_ANDROID; break;
++  case BR_BOOTFLAG_REQ_DEFAULT_MACOS: bits &= ~BR_BOOTFLAG_DEFAULT_ANDROID; break;
++  case BR_BOOTFLAG_REQ_RESET: bits = 0; break;
++  default: return -1;
++  }
++  *out = br_bootflag_encode(bits);
++  return 0;
++}
+ #endif
+diff --git a/package/tests/boot_reset_host.c b/package/tests/boot_reset_host.c
+index ae784e7..d362559 100644
+--- a/package/tests/boot_reset_host.c
++++ b/package/tests/boot_reset_host.c
+@@ -97,8 +97,33 @@ int main(void) {
+   rearm(); assert(br_write8(chn, f.apid, BR_REBOOT_CELL, 0x05) == 2 && sdam[BR_REBOOT_CELL] == 0x03);
+   fail_reads = 1; rearm(); assert(br_read8(obs, &a, f.apid, BR_REBOOT_CELL, &v) == 2);
+   stop = 1; pthread_join(t, NULL);
++
++  /* One-shot selector flag in SDAM cell 0x49: state machine and read/write beside the reboot reason. */
++  {
++    unsigned out = 0;
++    assert(br_bootflag_ours(0x00) && br_bootflag_ours(0xa0) && br_bootflag_ours(0xa1) && br_bootflag_ours(0xa6));
++    assert(!br_bootflag_ours(0xa3) && !br_bootflag_ours(0xa7) && !br_bootflag_ours(0xa8) && !br_bootflag_ours(0x01) && !br_bootflag_ours(0xff));
++    assert(br_bootflag_apply(0x00, BR_BOOTFLAG_REQ_ONCE_ANDROID, &out) == 0 && out == 0xa1);
++    assert(br_bootflag_apply(0xa1, BR_BOOTFLAG_REQ_ONCE_CLEAR, &out) == 0 && out == 0x00);
++    assert(br_bootflag_apply(0xa0, BR_BOOTFLAG_REQ_DEFAULT_ANDROID, &out) == 0 && out == 0xa4);
++    assert(br_bootflag_apply(0xa4, BR_BOOTFLAG_REQ_DEFAULT_MACOS, &out) == 0 && out == 0x00);
++    assert(br_bootflag_apply(0xa1, BR_BOOTFLAG_REQ_ONCE_MACOS, &out) == 0 && out == 0xa2);
++    assert(br_bootflag_apply(0xa2, BR_BOOTFLAG_REQ_RESET, &out) == 0 && out == 0x00);
++    assert(br_bootflag_apply(0x0f, BR_BOOTFLAG_REQ_ONCE_ANDROID, &out) != 0);
++    assert(br_bootflag_apply(0x00, 99, &out) != 0);
++  }
++  setup(0x70000000u, 40); stop = 0; assert(br_find(&a, &f) == 0);
++  pthread_create(&t, NULL, device, NULL);
++  rearm(); assert(br_read8(obs, &a, f.apid, BR_BOOTFLAG_CELL, &v) == 0 && v == 0xbb);
++  rearm(); chn[(0x1000 * f.apid) / 4] = 0;
++  assert(br_write8(chn, f.apid, BR_BOOTFLAG_CELL, 0xa1) == 0);
++  assert(sdam[BR_BOOTFLAG_CELL] == 0xa1 && sdam[BR_REBOOT_CELL] == 0x03 && sdam[0x47] == 0xaa);
++  rearm(); assert(br_read8(obs, &a, f.apid, BR_BOOTFLAG_CELL, &v) == 0 && v == 0xa1);
++  stop = 1; pthread_join(t, NULL);
++
+   // No device at all: the poll limit ends the wait.
+   setup(0x70000000u, 40); assert(br_find(&a, &f) == 0); assert(br_read8(obs, &a, f.apid, BR_REBOOT_CELL, &v) == 1);
+   printf("PASS: arbiter v7 APID lookup (decoys, other EE, refused versions), cell read, masked write, denied and failed transactions, timeout\n");
++  printf("PASS: selector bootflag state machine and SDAM cell 0x49 read/write\n");
+   return 0;
+ }

@@ -16,6 +16,7 @@ sys.path.insert(0, str(ROOT / "tools"))
 import apply_fix_battery_stats_patches as battery_patches  # noqa: E402
 import apply_fix_lock_state_patches as lock_patches  # noqa: E402
 import apply_fix_storage_group_patches as storage_patches  # noqa: E402
+import apply_fix_next_boot_patches as next_boot_patches  # noqa: E402
 import patch_unixnu_sheng as patch  # noqa: E402
 
 # Representative of the latest UniXNU-sheng board.toml layout: the top-level
@@ -75,6 +76,9 @@ class PatchUnixnuShengTests(unittest.TestCase):
         storage_patcher = mock.patch.object(storage_patches, "main", return_value=0)
         self._storage_patch_main = storage_patcher.start()
         self.addCleanup(storage_patcher.stop)
+        next_boot_patcher = mock.patch.object(next_boot_patches, "main", return_value=0)
+        self._next_boot_patch_main = next_boot_patcher.start()
+        self.addCleanup(next_boot_patcher.stop)
 
     def test_geometry_and_patch_match_latest_board(self) -> None:
         for gib in (64, 128, 192):
@@ -141,6 +145,7 @@ class PatchUnixnuShengTests(unittest.TestCase):
             self._storage_patch_main.assert_called_once_with(
                 [str(device.resolve()), "--unixnu", str((Path(tmp) / "UniXNU").resolve())]
             )
+            self._next_boot_patch_main.assert_called_once_with([str(device.resolve())])
 
     def test_rejects_missing_or_duplicate_root_layout_line(self) -> None:
         with self.assertRaises(patch.PatchError):
@@ -415,6 +420,70 @@ diff --git a/NativeUfs.cpp b/NativeUfs.cpp
             self.assertEqual((repo / "NativeUfs.cpp").read_text(), "line1\nline2-patched\n")
             with self.assertRaises(storage_patches.PatchError):
                 storage_patches.apply_patch(repo, mini, (Path("Missing.cpp"),))
+
+    def test_next_boot_sysctl_patch_wired_and_applies_idempotently(self) -> None:
+        patch_file = ROOT / "patches/fix-next-boot/unixnu-sheng-next-boot.patch"
+        self.assertTrue(patch_file.is_file())
+        text = patch_file.read_text()
+        for marker in (
+            "BR_BOOTFLAG_CELL = 0x49",
+            "br_bootflag_ours",
+            "br_bootflag_apply",
+            "unixnu_bootflag_read",
+            "unixnu_bootflag_apply",
+            "unixnu_next_boot",
+            "SYSCTL_PROC(_kern, OID_AUTO, unixnu_next_boot",
+            "CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED",
+            "kauth_cred_getuid(kauth_cred_get()) != 0",
+            "BR_BOOTFLAG_REQ_ONCE_ANDROID",
+            "SDAM cell 0x49",
+        ):
+            self.assertIn(marker, text)
+        self.assertIn(
+            "next_boot_patches.main([str(device_dir)])",
+            (ROOT / "tools/patch_unixnu_sheng.py").read_text(),
+        )
+
+        def init_repo(directory: Path, files: dict[str, str]) -> None:
+            directory.mkdir(parents=True, exist_ok=True)
+            for rel, content in files.items():
+                target = directory / rel
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(content)
+            subprocess.run(["git", "-C", str(directory), "init", "-q"], check=True)
+            subprocess.run(["git", "-C", str(directory), "add", "-A"], check=True)
+            subprocess.run(
+                ["git", "-C", str(directory), "-c", "user.name=test", "-c", "user.email=test@example.com",
+                 "commit", "-qm", "init"],
+                check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "sheng"
+            init_repo(repo, {"package/BootReset.c": "line1\nline2\n"})
+            mini = Path(tmp) / "mini.patch"
+            mini.write_text(
+                """\
+diff --git a/package/BootReset.c b/package/BootReset.c
+--- a/package/BootReset.c
++++ b/package/BootReset.c
+@@ -1,2 +1,2 @@
+ line1
+-line2
++line2-patched
+"""
+            )
+            self.assertEqual(
+                next_boot_patches.apply_patch(repo, mini, (Path("package/BootReset.c"),)),
+                "applied",
+            )
+            self.assertEqual(
+                next_boot_patches.apply_patch(repo, mini, (Path("package/BootReset.c"),)),
+                "already applied",
+            )
+            self.assertEqual((repo / "package/BootReset.c").read_text(), "line1\nline2-patched\n")
+            with self.assertRaises(next_boot_patches.PatchError):
+                next_boot_patches.apply_patch(repo, mini, (Path("package/Missing.c"),))
 
     def test_vroot_table_hash_matches_manifest_format(self) -> None:
         sys.path.insert(0, str(ROOT / "tools"))
