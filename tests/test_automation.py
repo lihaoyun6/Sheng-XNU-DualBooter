@@ -396,10 +396,11 @@ diff --git a/package/ShengBattery.cpp b/package/ShengBattery.cpp
 
     def test_storage_group_patches_wired_and_board_tool_switched(self) -> None:
         core_patch = ROOT / "patches/fix-storage-volume-group/unixnu-core-storage-group.patch"
+        darwin_patch = ROOT / "patches/fix-storage-volume-group/darwinboot-packed-v2.patch"
         ram_patch = ROOT / "patches/fix-storage-volume-group/ram-block-composite.patch"
         ufs_patch = ROOT / "patches/fix-storage-volume-group/sheng-ufs-composite.patch"
         device_patch = ROOT / "patches/fix-storage-volume-group/unixnu-sheng-composite.patch"
-        for path in (core_patch, ram_patch, ufs_patch, device_patch):
+        for path in (core_patch, darwin_patch, ram_patch, ufs_patch, device_patch):
             self.assertTrue(path.is_file(), path)
         core = core_patch.read_text()
         for marker in (
@@ -416,6 +417,14 @@ diff --git a/package/ShengBattery.cpp b/package/ShengBattery.cpp
             "native_union_identity(base) == base && native_union_identity(top) == base",
         ):
             self.assertIn(marker, core)
+        darwin = darwin_patch.read_text()
+        for marker in (
+            "diff --git a/DarwinBootPkg/Driver/PackedRamdisk.h b/DarwinBootPkg/Driver/PackedRamdisk.h",
+            "ReadUnaligned32 ((CONST UINT32 *)(Bytes + 8)) != 2",
+            "version not in (1, 2)",
+            "maximum_v2",
+        ):
+            self.assertIn(marker, darwin)
         ram = ram_patch.read_text()
         for marker in (
             "struct OwnerCombinedBase",
@@ -437,6 +446,10 @@ diff --git a/package/ShengBattery.cpp b/package/ShengBattery.cpp
         ):
             self.assertIn(marker, ufs)
         self.assertIn("native_ram_block_authenticates", device_patch.read_text())
+        self.assertIn(
+            Path("DarwinBootPkg/Driver/PackedRamdisk.h"),
+            storage_patches.DARWINBOOT_FILES,
+        )
         self.assertIn(
             Path("profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-union-shutdown.patch"),
             storage_patches.CORE_FILES,

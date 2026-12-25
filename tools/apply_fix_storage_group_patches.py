@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Apply the single APFS container/volume group storage patches to UniXNU checkouts.
 
-The fixes span four git repositories:
+The fixes span five git repositories:
   * UniXNU core (runtime/seed builder, storage build flag, macOS XNU patch files)
+  * UniXNU/drivers/DarwinBoot (accept DBRDISK1 version 2 combined-container packed seed)
   * UniXNU/drivers/RamBlock (composite OS base + delta seed + persistent overlay)
   * UniXNU-sheng device package (root authorization accepts the composite provider)
   * UniXNU-sheng/drivers/ShengUfs (verified OS window as the composite base and its exports)
@@ -23,6 +24,7 @@ import tomllib
 ROOT = Path(__file__).resolve().parents[1]
 PATCH_DIR = ROOT / "patches/fix-storage-volume-group"
 CORE_PATCH = PATCH_DIR / "unixnu-core-storage-group.patch"
+DARWINBOOT_PATCH = PATCH_DIR / "darwinboot-packed-v2.patch"
 RAM_PATCH = PATCH_DIR / "ram-block-composite.patch"
 UFS_PATCH = PATCH_DIR / "sheng-ufs-composite.patch"
 DEVICE_PATCH = PATCH_DIR / "unixnu-sheng-composite.patch"
@@ -34,6 +36,11 @@ CORE_FILES = (
     Path("profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-droidvm-k27-parity.patch"),
     Path("profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-owner-volume-group.patch"),
     Path("profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-union-shutdown.patch"),
+)
+DARWINBOOT_FILES = (
+    Path("DarwinBootPkg/Driver/PackedRamdisk.h"),
+    Path("Test/packed_ramdisk.py"),
+    Path("Test/test-packed-ramdisk.py"),
 )
 RAM_FILES = (Path("NativeRamBlock.cpp"), Path("DirectDisk.h"), Path("SparseDisk.h"))
 UFS_FILES = (Path("NativeUfs.cpp"),)
@@ -114,6 +121,7 @@ def apply_all(device: Path, unixnu: Path) -> list[tuple[str, str]]:
         raise PatchError(f"UniXNU core checkout not found: {unixnu}")
     results = [
         ("unixnu-core", apply_patch(unixnu, CORE_PATCH, CORE_FILES)),
+        ("darwinboot", apply_patch(unixnu / "drivers/DarwinBoot", DARWINBOOT_PATCH, DARWINBOOT_FILES)),
         ("ram-block", apply_patch(unixnu / "drivers/RamBlock", RAM_PATCH, RAM_FILES)),
         ("unixnu-sheng", apply_patch(device, DEVICE_PATCH, DEVICE_FILES)),
         ("sheng-ufs", apply_patch(device / "drivers/ShengUfs", UFS_PATCH, UFS_FILES)),
