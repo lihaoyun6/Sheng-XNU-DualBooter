@@ -411,15 +411,17 @@ diff --git a/package/ShengBattery.cpp b/package/ShengBattery.cpp
             "256 * 1024**2",
             "1024**4",
             "seed_mod.new_volume(work / 'scratch.cdr', '2g') as scratch",
-            "top->mnt_vnodecovered->v_mount->mnt_flag & MNT_ROOTFS",
-            "flags |= MNT_UNION",
-            "base_vol == NULL",
-            "native_union_identity(base) == base && native_union_identity(top) == base",
             "macos-owner-data-firmlinks.patch",
             "native_owner_data_diag",
             "native_ram_block_volume_seed_diag",
         ):
             self.assertIn(marker, core)
+        for reverted in (
+            "top->mnt_vnodecovered->v_mount->mnt_flag & MNT_ROOTFS",
+            "base_vol == NULL",
+            "native_union_identity(base) == base && native_union_identity(top) == base",
+        ):
+            self.assertNotIn(reverted, core)
         darwin = darwin_patch.read_text()
         for marker in (
             "diff --git a/DarwinBootPkg/Driver/PackedRamdisk.h b/DarwinBootPkg/Driver/PackedRamdisk.h",
@@ -436,6 +438,7 @@ diff --git a/package/ShengBattery.cpp b/package/ShengBattery.cpp
             "ramU32(p+8)!=1 && ramU32(p+8)!=2",
             "native_ram_block_authenticates",
             "SHNGCOMB1",
+            "if (ownerBase) attachStore()",
             "native_ram_block_volume_seed_diag",
             "describeVolumeMedia",
             "volumeSeedDiagnostic",
@@ -468,10 +471,6 @@ diff --git a/package/ShengBattery.cpp b/package/ShengBattery.cpp
         self.assertIn(
             Path("DarwinBootPkg/Driver/PackedRamdisk.h"),
             storage_patches.DARWINBOOT_FILES,
-        )
-        self.assertIn(
-            Path("profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-union-shutdown.patch"),
-            storage_patches.CORE_FILES,
         )
         self.assertIn(
             Path("profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-owner-data-firmlinks.patch"),

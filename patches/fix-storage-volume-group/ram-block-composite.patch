@@ -184,6 +184,16 @@ index 1e6c5cf..29256e9 100644
    // A packed seed was copied page by page into this disk's own memory and hashed from there: nothing reads the loader's
    // copy again. With boot-payload-release=1 its whole pages go back to the VM the way XNU returns loader memory, and the
    // range leaves the registry's /chosen/memory-map, so a second start finds no seed instead of freed memory.
+@@ -468,6 +543,9 @@ bool NativeRamBlock::start(IOService *provider)
+   for (const auto &limit : kLimits) {
+     if (OSNumber *number = OSNumber::withNumber(limit.value, 64)) { setProperty(limit.key, number); number->release(); }
+   }
++#if defined(NATIVE_OWNER_COMBINED_DATA) && NATIVE_OWNER_COMBINED_DATA
++  if (ownerBase) attachStore();   // open the store before publishing: root and Data must see the same overlay/checkpoint
++#endif
+   online = true;
+   native_ram_block_ready = 1;
+   registerService();
 @@ -518,15 +593,17 @@ IOReturn NativeRamBlock::doAsyncReadWrite(IOMemoryDescriptor *buffer, UInt64 blo
        } rops={buffer};
        static const uint8_t zero[4096]={};
