@@ -482,9 +482,24 @@ diff --git a/package/ShengBattery.cpp b/package/ShengBattery.cpp
             (ROOT / "tools/patch_unixnu_sheng.py").read_text(),
         )
 
-        old_board = '["os_overrides"."macos-27.3-26C5035r"."payload"."runtime"]\n"data_seed_tool" = "scripts/make-macos-data-seed.py"\n'
-        new_board = '["os_overrides"."macos-27.3-26C5035r"."payload"."runtime"]\n"data_seed_tool" = "scripts/make-macos-combined-seed.py"\n'
-        self.assertEqual(storage_patches.patch_board_text(old_board), new_board)
+        old_board = (
+            '["os_overrides"."macos-27.3-26C5035r"."payload"]\n'
+            '"text_fixups" = [\n'
+            '  "kept,000,00000000,00000000",\n'
+            ']\n'
+            '["os_overrides"."macos-27.3-26C5035r"."payload"."runtime"]\n'
+            '"data_seed_tool" = "scripts/make-macos-data-seed.py"\n'
+        )
+        new_board = storage_patches.patch_board_text(old_board)
+        parsed_board = tomllib.loads(new_board)
+        macos_board = parsed_board["os_overrides"]["macos-27.3-26C5035r"]["payload"]
+        self.assertEqual(
+            macos_board["runtime"]["data_seed_tool"],
+            "scripts/make-macos-combined-seed.py",
+        )
+        self.assertIn("kept,000,00000000,00000000", macos_board["text_fixups"])
+        for entry in storage_patches.MACOS_LAUNCHSERVICES_FIXUPS:
+            self.assertIn(entry, macos_board["text_fixups"])
         self.assertEqual(storage_patches.patch_board_text(new_board), new_board)
         with self.assertRaises(storage_patches.PatchError):
             storage_patches.patch_board_text('["board"]\nname = "sheng"\n')

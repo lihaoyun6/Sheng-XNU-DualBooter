@@ -52,6 +52,12 @@ DEVICE_FILES = (
 
 OLD_SEED_TOOL = '"scripts/make-macos-data-seed.py"'
 NEW_SEED_TOOL = '"scripts/make-macos-combined-seed.py"'
+MACOS_LAUNCHSERVICES_FIXUPS = (
+    "dyld_shared_cache_arm64e.01,5aacc7c,01518594,a97d8594",
+    "dyld_shared_cache_arm64e.01,58b4f90,03008052,03048052",
+    "dyld_shared_cache_arm64e.01,5953320,23008052,23048052",
+    "dyld_shared_cache_arm64e.01,5a3b2bc,23008052,23048052",
+)
 
 
 class PatchError(RuntimeError):
@@ -93,29 +99,55 @@ def apply_patch(repo: Path, patch: Path, expected_files: tuple[Path, ...]) -> st
 
 
 def patch_board_text(text: str) -> str:
-    """Point the macOS runtime Data seed tool at the combined-container builder."""
-    if NEW_SEED_TOOL in text and OLD_SEED_TOOL not in text:
-        return text
-    pattern = re.compile(
-        r'^([ \t]*"?data_seed_tool"?[ \t]*=[ \t]*)"scripts/make-macos-data-seed\.py"(.*)$',
-        flags=re.MULTILINE,
-    )
-    patched, count = pattern.subn(rf'\1"scripts/make-macos-combined-seed.py"\2', text)
-    if count != 1:
+    """Patch the macOS runtime seed tool and LaunchServices text fixups in board.toml."""
+    if OLD_SEED_TOOL in text and NEW_SEED_TOOL not in text:
+        pattern = re.compile(
+            r'^([ \t]*"?data_seed_tool"?[ \t]*=[ \t]*)"scripts/make-macos-data-seed\.py"(.*)$',
+            flags=re.MULTILINE,
+        )
+        patched, count = pattern.subn(rf'\1"scripts/make-macos-combined-seed.py"\2', text)
+        if count != 1:
+            raise PatchError(
+                'board.toml: expected exactly one data_seed_tool = '
+                '"scripts/make-macos-data-seed.py" entry in the macOS runtime override, '
+                f"found {count}"
+            )
+        text = patched
+    elif NEW_SEED_TOOL not in text:
         raise PatchError(
-            'board.toml: expected exactly one data_seed_tool = '
-            '"scripts/make-macos-data-seed.py" entry in the macOS runtime override, '
-            f"found {count}"
+            'board.toml: expected data_seed_tool = "scripts/make-macos-combined-seed.py"'
         )
     try:
-        parsed = tomllib.loads(patched)
+        parsed = tomllib.loads(text)
     except tomllib.TOMLDecodeError as exc:
         raise PatchError(f"board.toml is not valid TOML after data_seed_tool patch: {exc}") from exc
     macos = parsed.get("os_overrides", {}).get("macos-27.3-26C5035r", {})
     tool = macos.get("payload", {}).get("runtime", {}).get("data_seed_tool")
     if tool != "scripts/make-macos-combined-seed.py":
         raise PatchError("board.toml data_seed_tool validation failed")
-    return patched
+    fixups = macos.get("payload", {}).get("text_fixups")
+    if not isinstance(fixups, list):
+        raise PatchError("board.toml: macOS payload has no text_fixups list")
+    missing = [entry for entry in MACOS_LAUNCHSERVICES_FIXUPS if entry not in fixups]
+    if missing:
+        if text.count('"text_fixups" = [') != 1:
+            raise PatchError("board.toml: expected exactly one text_fixups array")
+        start = text.index('"text_fixups" = [')
+        open_bracket = text.index('[', start)
+        close_bracket = text.index(']', open_bracket)
+        body = text[open_bracket + 1:close_bracket].rstrip()
+        if body and not body.endswith(','):
+            body += ','
+        added = "".join(f'\n  "{entry}",' for entry in missing)
+        text = text[:open_bracket + 1] + body + added + "\n" + text[close_bracket:]
+    try:
+        parsed = tomllib.loads(text)
+    except tomllib.TOMLDecodeError as exc:
+        raise PatchError(f"board.toml is not valid TOML after LaunchServices fixups: {exc}") from exc
+    fixups = parsed.get("os_overrides", {}).get("macos-27.3-26C5035r", {}).get("payload", {}).get("text_fixups")
+    if not isinstance(fixups, list) or any(entry not in fixups for entry in MACOS_LAUNCHSERVICES_FIXUPS):
+        raise PatchError("board.toml LaunchServices text_fixups validation failed")
+    return text
 
 
 def apply_all(device: Path, unixnu: Path) -> list[tuple[str, str]]:
