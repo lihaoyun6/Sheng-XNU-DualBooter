@@ -1,5 +1,5 @@
 diff --git a/NativeUfs.cpp b/NativeUfs.cpp
-index f35f6a7..1407c9f 100644
+index f35f6a7..8859356 100644
 --- a/NativeUfs.cpp
 +++ b/NativeUfs.cpp
 @@ -3,6 +3,7 @@
@@ -86,13 +86,14 @@ index f35f6a7..1407c9f 100644
  // Called from the root authorization query in NativeVirtioBlock: -1 when `provider` is not a
  // UFS window, otherwise 1 if its signed volume UUID equals `uuid`, else 0.
  extern "C" int native_ufs_block_authenticates (IOService *provider, const char *uuid, uint8_t *digest)
-@@ -2973,6 +3036,53 @@ extern "C" int native_ufs_block_authenticates (IOService *provider, const char *
+@@ -2973,6 +3036,61 @@ extern "C" int native_ufs_block_authenticates (IOService *provider, const char *
  }
  #endif
  
 +#if defined(NATIVE_OWNER_COMBINED_DATA) && NATIVE_OWNER_COMBINED_DATA
 +static NativeUfsBlock *gOwnerOsBlock = nullptr;
 +static bool gOwnerCombinedSeed = false;
++extern "C" unsigned long gPhysBase, gPhysSize;
 +
 +static bool ownerCombinedSeedPacked ()
 +{
@@ -100,9 +101,16 @@ index f35f6a7..1407c9f 100644
 +  if (!map) return false;
 +  OSData *packed = OSDynamicCast (OSData, map->getProperty ("PackedRAMDisk"));
 +  bool combined = false;
-+  if (packed && packed->getLength () >= 16) {
-+    const uint8_t *p = static_cast<const uint8_t *> (packed->getBytesNoCopy ());
-+    combined = !memcmp (p, "DBRDISK1", 8) && le32 (p + 8) == 2;
++  if (packed && packed->getLength () == 16) {
++    const uint8_t *range = static_cast<const uint8_t *> (packed->getBytesNoCopy ());
++    uint64_t physical = 0, bytes = 0;
++    memcpy (&physical, range, 8);
++    memcpy (&bytes, range + 8, 8);
++    if (bytes >= 16 && !(physical & 4095) && physical >= gPhysBase && bytes <= gPhysSize &&
++        physical - gPhysBase <= gPhysSize - bytes) {
++      const uint8_t *memory = static_cast<const uint8_t *> (ml_static_ptovirt (physical));
++      combined = memory && !memcmp (memory, "DBRDISK1", 8) && le32 (memory + 8) == 2;
++    }
 +  }
 +  map->release ();
 +  return combined;
@@ -140,7 +148,7 @@ index f35f6a7..1407c9f 100644
  bool NativeUfsBlock::start (IOService *provider)
  {
    if (!bounceFree || !windowLock || !IOBlockStorageDevice::start (provider)) {
-@@ -3269,6 +3379,13 @@ static void publishThread (void *, wait_result_t)
+@@ -3269,6 +3387,13 @@ static void publishThread (void *, wait_result_t)
        gRootDiagnostic.stage = "root window service start";
        gRootDiagnostic.publicationPhase = static_cast<unsigned> (UfsRootPhase::Start);
        gRootDiagnostic.publicationWindow = index;
@@ -154,7 +162,7 @@ index f35f6a7..1407c9f 100644
        if (!device->start (gPendingProvider)) return false;
        native_ufs_blocks_published = native_ufs_blocks_published + 1;
        IOLog ("NativeUfs: published %s\n", device->windowLabel ());
-@@ -3280,6 +3397,9 @@ static void publishThread (void *, wait_result_t)
+@@ -3280,6 +3405,9 @@ static void publishThread (void *, wait_result_t)
        gRootDiagnostic.stage = "media publication";
        gRootDiagnostic.publicationPhase = static_cast<unsigned> (UfsRootPhase::Media);
        gRootDiagnostic.publicationWindow = index;
@@ -164,7 +172,7 @@ index f35f6a7..1407c9f 100644
        bool ready = false;
        // Diagnostic mode affects reporting only, never the dependency gate.
        for (unsigned tick = 0; tick <= 300; ++tick) {
-@@ -3557,6 +3677,11 @@ bool NativeUfs::startRoot (IOService *provider)
+@@ -3557,6 +3685,11 @@ bool NativeUfs::startRoot (IOService *provider)
    // Prepare all windows or publish none. Diagnostics never decide policy.
    gPending = 0;
    gPendingProvider = this;
@@ -176,7 +184,7 @@ index f35f6a7..1407c9f 100644
    struct Operations {
      NativeUfs *owner;
      RootLayout *layout;
-@@ -3572,6 +3697,17 @@ bool NativeUfs::startRoot (IOService *provider)
+@@ -3572,6 +3705,17 @@ bool NativeUfs::startRoot (IOService *provider)
        uint64_t absolute = layout->userdataFirst * 4096ULL + layout->window[index].offset;
        if (!device || !device->init (static_cast<OSDictionary *> (nullptr)) ||
            !device->configure (layout->window[index].name, absolute, layout->window[index].size)) return false;

@@ -437,7 +437,9 @@ diff --git a/package/ShengBattery.cpp b/package/ShengBattery.cpp
             self.assertIn(marker, ram)
         ufs = ufs_patch.read_text()
         for marker in (
-            "ownerCombinedSeedPacked",
+            "ml_static_ptovirt (physical)",
+            "packed->getLength () == 16",
+            "gPhysBase",
             "readVerifiedSync",
             "signedImageDigest",
             "native_ufs_owner_base_authenticates",
