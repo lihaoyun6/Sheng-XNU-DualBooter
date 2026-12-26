@@ -1,7 +1,13 @@
 /* SPDX-License-Identifier: BSD-2-Clause-Patent */
-/* Sheng Orientation: read IODeviceTree:/chosen ShengOrient and ShengOrientSeq and show the current tablet orientation. */
+/* Sheng Orientation: read IODeviceTree:/chosen ShengOrient/ShengOrientSeq, show the tablet posture,
+ * and rotate the built-in display as a temporary auto-rotation agent via SkyLight SLSSetDisplayRotation. */
 #import <Cocoa/Cocoa.h>
+#import <CoreGraphics/CoreGraphics.h>
 #import <IOKit/IOKitLib.h>
+#include <dlfcn.h>
+#include <math.h>
+
+typedef CGError (*SLSSetDisplayRotationFn)(CGDirectDisplayID display, uint32_t rotation);
 
 static BOOL ReadChosenInt(CFStringRef key, int *outValue)
 {
@@ -20,16 +26,59 @@ static BOOL ReadChosenInt(CFStringRef key, int *outValue)
     return ok;
 }
 
+static CGDirectDisplayID BuiltinDisplayID(void)
+{
+    CGDirectDisplayID ids[16] = {0};
+    uint32_t count = 0;
+    if (CGGetOnlineDisplayList(16, ids, &count) == kCGErrorSuccess) {
+        for (uint32_t i = 0; i < count; ++i) {
+            if (CGDisplayIsBuiltin(ids[i])) return ids[i];
+        }
+    }
+    return CGMainDisplayID();
+}
+
+static int NormalizeRotationDeg(double angle)
+{
+    int deg = (int)llround(angle);
+    deg = ((deg % 360) + 360) % 360;
+    return ((deg + 45) / 90 % 4) * 90;
+}
+
+static int CurrentDisplayRotationDeg(void)
+{
+    return NormalizeRotationDeg(CGDisplayRotation(BuiltinDisplayID()));
+}
+
+static int SetBuiltinDisplayRotationDeg(int targetDeg)
+{
+    static SLSSetDisplayRotationFn fn;
+    static BOOL loaded;
+    if (!loaded) {
+        loaded = YES;
+        void *handle = dlopen("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight", RTLD_NOW);
+        if (handle) fn = (SLSSetDisplayRotationFn)dlsym(handle, "SLSSetDisplayRotation");
+    }
+    if (!fn) return -1;
+    CGError err = fn(BuiltinDisplayID(), (uint32_t)targetDeg);
+    return err == kCGErrorSuccess ? 0 : (int)err;
+}
+
 @interface AppDelegate : NSObject <NSApplicationDelegate>
 @property(nonatomic, strong) NSWindow *window;
 @property(nonatomic, strong) NSTextField *orientationLabel;
 @property(nonatomic, strong) NSTextField *detailLabel;
 @property(nonatomic, strong) NSTextField *rawLabel;
+@property(nonatomic, strong) NSTextField *displayLabel;
 @property(nonatomic, strong) NSTextField *hintLabel;
+@property(nonatomic, strong) NSButton *autoRotateCheckbox;
 @property(nonatomic, strong) NSTimer *timer;
 @property(nonatomic) BOOL hasData;
+@property(nonatomic) BOOL autoRotate;
 @property(nonatomic) int lastOrient;
 @property(nonatomic) int lastSeq;
+@property(nonatomic) int lastRequestedDeg;
+@property(nonatomic) NSTimeInterval lastRotateRequest;
 @end
 
 @implementation AppDelegate
@@ -51,7 +100,9 @@ static BOOL ReadChosenInt(CFStringRef key, int *outValue)
 - (void)applicationDidFinishLaunching:(NSNotification *)notification
 {
     (void)notification;
-    self.window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 500, 380)
+    self.autoRotate = YES;
+    self.lastRequestedDeg = -1;
+    self.window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 500, 460)
                                               styleMask:(NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
                                                          NSWindowStyleMaskMiniaturizable)
                                                 backing:NSBackingStoreBuffered
@@ -60,36 +111,47 @@ static BOOL ReadChosenInt(CFStringRef key, int *outValue)
     [self.window center];
     NSView *content = self.window.contentView;
 
-    NSTextField *title = [self labelWithFrame:NSMakeRect(20, 310, 460, 34)
+    NSTextField *title = [self labelWithFrame:NSMakeRect(20, 408, 460, 34)
                                          font:[NSFont systemFontOfSize:22 weight:NSFontWeightSemibold]
                                         color:NSColor.labelColor];
     title.stringValue = @"平板当前方向";
     [content addSubview:title];
 
-    self.orientationLabel = [self labelWithFrame:NSMakeRect(20, 210, 460, 80)
+    self.orientationLabel = [self labelWithFrame:NSMakeRect(20, 312, 460, 80)
                                             font:[NSFont monospacedDigitSystemFontOfSize:50 weight:NSFontWeightBold]
                                            color:NSColor.controlAccentColor];
     [content addSubview:self.orientationLabel];
 
-    self.detailLabel = [self labelWithFrame:NSMakeRect(20, 160, 460, 36)
+    self.detailLabel = [self labelWithFrame:NSMakeRect(20, 272, 460, 34)
                                        font:[NSFont systemFontOfSize:22 weight:NSFontWeightMedium]
                                       color:NSColor.labelColor];
     [content addSubview:self.detailLabel];
 
-    self.rawLabel = [self labelWithFrame:NSMakeRect(20, 112, 460, 36)
+    self.rawLabel = [self labelWithFrame:NSMakeRect(20, 238, 460, 28)
                                     font:[NSFont monospacedSystemFontOfSize:13 weight:NSFontWeightRegular]
                                    color:NSColor.secondaryLabelColor];
     [content addSubview:self.rawLabel];
 
-    self.hintLabel = [self labelWithFrame:NSMakeRect(20, 34, 460, 60)
+    self.autoRotateCheckbox = [NSButton checkboxWithTitle:@"自动旋屏（由内核方向驱动内屏）"
+                                                   target:self
+                                                   action:@selector(autoRotateChanged:)];
+    self.autoRotateCheckbox.frame = NSMakeRect(100, 198, 300, 28);
+    self.autoRotateCheckbox.state = NSControlStateValueOn;
+    [content addSubview:self.autoRotateCheckbox];
+
+    self.displayLabel = [self labelWithFrame:NSMakeRect(20, 162, 460, 28)
+                                        font:[NSFont systemFontOfSize:13 weight:NSFontWeightMedium]
+                                       color:NSColor.secondaryLabelColor];
+    [content addSubview:self.displayLabel];
+
+    self.hintLabel = [self labelWithFrame:NSMakeRect(20, 34, 460, 112)
                                      font:[NSFont systemFontOfSize:12]
                                     color:NSColor.secondaryLabelColor];
-    self.hintLabel.maximumNumberOfLines = 3;
+    self.hintLabel.maximumNumberOfLines = 5;
     self.hintLabel.lineBreakMode = NSLineBreakByWordWrapping;
-    self.hintLabel.stringValue = @"等待 IODeviceTree:/chosen 的 ShengOrient 属性。\n如一直未就绪，请先编译并刷入包含 orient=1 的新 boot 镜像。";
+    self.hintLabel.stringValue = @"等待 IODeviceTree:/chosen 的 ShengOrient 属性。\n平放时内核会保持上一方向，拿起或倾斜后才会出现方向数据。\n如一直未就绪，请先编译并刷入包含 orient=1 的新 boot 镜像。";
     [content addSubview:self.hintLabel];
 
-    [self update];
     self.timer = [NSTimer scheduledTimerWithTimeInterval:0.2
                                                   target:self
                                                 selector:@selector(update)
@@ -98,6 +160,40 @@ static BOOL ReadChosenInt(CFStringRef key, int *outValue)
     [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
     [NSApp activateIgnoringOtherApps:YES];
     [self.window makeKeyAndOrderFront:nil];
+    [self update];
+}
+
+- (void)autoRotateChanged:(NSButton *)sender
+{
+    self.autoRotate = sender.state == NSControlStateValueOn;
+    self.lastRequestedDeg = -1;
+    [self update];
+}
+
+- (void)syncAutoRotationTo:(int)targetDeg
+{
+    const int currentDeg = CurrentDisplayRotationDeg();
+    if (currentDeg == targetDeg) {
+        self.displayLabel.stringValue = [NSString stringWithFormat:@"内屏旋转：%d°（已同步）", currentDeg];
+        return;
+    }
+    const NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
+    if (targetDeg == self.lastRequestedDeg && now - self.lastRotateRequest < 2.0) {
+        self.displayLabel.stringValue = [NSString stringWithFormat:@"内屏旋转：%d°（正在切换，目标 %d°）",
+                                                                   currentDeg, targetDeg];
+        return;
+    }
+    self.lastRequestedDeg = targetDeg;
+    self.lastRotateRequest = now;
+    const int rc = SetBuiltinDisplayRotationDeg(targetDeg);
+    if (rc == 0) {
+        self.displayLabel.stringValue = [NSString stringWithFormat:@"内屏旋转：%d°（自动旋屏已同步）",
+                                                                   CurrentDisplayRotationDeg()];
+    } else if (rc < 0) {
+        self.displayLabel.stringValue = @"内屏旋转失败：SLSSetDisplayRotation 不可用";
+    } else {
+        self.displayLabel.stringValue = [NSString stringWithFormat:@"内屏旋转失败（CGError %d）", rc];
+    }
 }
 
 - (void)update
@@ -108,10 +204,13 @@ static BOOL ReadChosenInt(CFStringRef key, int *outValue)
     const BOOL hasSeq = ReadChosenInt(CFSTR("ShengOrientSeq"), &seq);
 
     if (!hasOrient) {
-        self.orientationLabel.stringValue = @"未就绪";
+        self.orientationLabel.stringValue = @"等待姿态";
         self.detailLabel.stringValue = @"没有读到内核方向状态";
         self.rawLabel.stringValue = hasSeq ? [NSString stringWithFormat:@"ShengOrientSeq = %d", seq]
                                            : @"IODeviceTree:/chosen: ShengOrient 缺失";
+        self.displayLabel.stringValue = [NSString stringWithFormat:@"内屏旋转：%d°（%@）",
+                                                                   CurrentDisplayRotationDeg(),
+                                                                   self.autoRotate ? @"等待方向" : @"自动旋屏已关闭"];
         return;
     }
 
@@ -125,11 +224,17 @@ static BOOL ReadChosenInt(CFStringRef key, int *outValue)
     self.detailLabel.stringValue = posture[orient];
     self.rawLabel.stringValue = [NSString stringWithFormat:@"ShengOrient = %d   ShengOrientSeq = %d",
                                                            orient, hasSeq ? seq : -1];
+    if (self.autoRotate) {
+        [self syncAutoRotationTo:orient * 90];
+    } else {
+        self.displayLabel.stringValue = [NSString stringWithFormat:@"内屏旋转：%d°（自动旋屏已关闭）",
+                                                                   CurrentDisplayRotationDeg()];
+    }
     if (!self.hasData || orient != self.lastOrient || seq != self.lastSeq) {
         self.hasData = YES;
         self.lastOrient = orient;
         self.lastSeq = seq;
-        self.hintLabel.stringValue = @"读取自 IODeviceTree:/chosen\n0=竖屏  1=横屏(90°)  2=倒置(180°)  3=横屏(270°)";
+        self.hintLabel.stringValue = @"读取自 IODeviceTree:/chosen\n0=竖屏  1=横屏(90°)  2=倒置(180°)  3=横屏(270°)\n自动旋屏仅调整内屏，外接触控/外接屏暂不跟随。";
     }
 }
 

@@ -2,16 +2,17 @@
 
 - 日期：2026-12-25（2026-12-27 更新实现进展）
 - 设备：Xiaomi Pad 6S Pro（`sheng` / SM8550），macOS 27.3（26C5035r）
-- 状态：**内核方向基础设施与方向读取 app 已实现；运行期显示/触控旋转尚未实现、尚未真机验收**
+- 状态：**内核方向基础设施、方向读取/旋屏代理 app 已实现并部署；触控依赖 WindowServer 原生旋转（待实触确认），锁屏/外接屏/常驻 daemon 等尚未实现**
 - 参考项目：[GuangYiDing/OPPO-Pad-Mini-macOS-Release](https://github.com/GuangYiDing/OPPO-Pad-Mini-macOS-Release)
 
 ## 1. 结论
 
-当前系统不能自动识别屏幕方向：
+当前已具备自动识别屏幕方向的完整链路，测试阶段由桌面 `Sheng Orientation.app` 临时充当方向代理：
 
-- 平板本体的 IMU（ICM4x6xx）尚未被 macOS 内核通过 ADSP SNS 订阅，因此 `IORegistry` / IOHID / CoreMotion 里没有加速度计、陀螺仪或方向设备。
-- 键盘保护盖 WN8030 带三轴加速度计，`KeyboardProbe.cpp` 已能解析并记录最近采样，但尚未用于方向判断，也没有发布给 macOS。
-- 显示侧需要用户态调用 SkyLight 私有 API `SLSSetDisplayRotation` 旋转内屏；还需要同步处理触控坐标、缩放、外接屏保护等。
+- 平板本体 IMU 已通过 ADSP SNS 订阅并发布 `ShengOrient` / `ShengOrientSeq` 到 `IODeviceTree:/chosen`。
+- 测试 app 轮询该属性并调用 SkyLight `SLSSetDisplayRotation` 旋转内置屏，已验证 `NativeLegacyDisplay` 正常响应四向旋转并保持 HiDPI 模式。
+- 触控 digitizer 已发布正确的 `displayUUID` 且与内屏 `IOMFBUUID` 一致，按 OPPO 同版本实现经验由 WindowServer 原生随屏旋转；需实触确认。
+- 尚未完成：常驻 LaunchAgent/daemon、锁屏/登录界面处理、外接屏保护、旋转锁定 UI、音量键方向适配等。
 
 可以实现，推荐参考 OPPO 项目做成：
 
@@ -36,7 +37,21 @@ ADSP SSC (SNS_CLIENT_SVC) -> 内核订阅 accel/device_orient
 
 启动参数：`orient=0|1|2`（0 关闭，1 自动，2 仅 accel）；`orient-source=0..2`；`orient-swap-lr=0|1`；`orient-invert-ud=0|1`；`orient-dwell-ms=N`。
 
-尚未完成：用户态 `SLSSetDisplayRotation` 旋转守护进程、`NativeLegacyDisplay` 运行期旋转验证、触控坐标变换、锁屏/登录/外接屏保护，以及刷入新 boot 后的真机 IMU 与轴向校准验证。
+尚未完成：触控实触验收、锁屏/登录方向对齐、外接屏保护、常驻 LaunchAgent/daemon、旋转锁定 UI、音量键方向适配，以及真机 IMU 轴向校准。
+
+## 1.2 2026-12-27 旋屏代理 app 进展
+
+- `tools/orientation-app/ShengOrientation.m` 已从“只读显示”扩展为临时旋屏代理：
+  - 轮询 `IODeviceTree:/chosen` 的 `ShengOrient` / `ShengOrientSeq`；
+  - 通过 `dlopen("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight")` 获取并调用 `SLSSetDisplayRotation(builtinDisplayID, orient * 90)`；
+  - 只操作内置屏，外接屏不跟随；
+  - 自动旋屏开关默认开启，可关闭后仅显示姿态。
+- 真机验证：
+  - `SLSSetDisplayRotation` 在 macOS 27.3 / `NativeLegacyDisplay` 上四向调用均返回 `kCGErrorSuccess`；
+  - 旋转后逻辑分辨率自动在 `1524x1016` 与 `1016x1524` 间切换，像素模式保持 `3048x2032 @ 120Hz`、2x backing，无需手动恢复 HiDPI；
+  - app 启动后按 `ShengOrient=3` 自动旋到 270°，手动改回 0° 后 2 秒内自动重新同步。
+- 触控配对检查：`NativeHidInput` 的 `displayUUID`、`kUSBContainerID` 与内屏 `IOMFBUUID` 一致（`0EE807E9-2A7F-5F83-83ED-041BA0984A6F`）；当前未在 kernel 内做额外坐标变换，按 WindowServer 原生旋转方式工作，待实触确认。
+- 构建：`python3 tools/build_orientation_app.py`，产物已部署到平板 `/Users/unixnu/Desktop/Sheng Orientation.app`；测试后已退出 app 并将显示恢复 0°。
 
 ## 2. OPPO 项目的实现方式（参考）
 

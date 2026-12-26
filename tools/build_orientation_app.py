@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build and ad-hoc sign the arm64 macOS Sheng Orientation.app reader."""
+"""Build and ad-hoc sign the arm64 macOS Sheng Orientation reader and rotation agent."""
 from __future__ import annotations
 
 import argparse
@@ -26,7 +26,7 @@ def main() -> int:
         "xcrun", "--sdk", "macosx", "clang",
         "-arch", "arm64", "-mmacosx-version-min=13.0",
         "-fobjc-arc", "-O2", "-Wall", "-Wextra", "-Werror",
-        "-framework", "Cocoa", "-framework", "IOKit",
+        "-framework", "Cocoa", "-framework", "IOKit", "-framework", "CoreGraphics",
         str(SOURCE), "-o", str(executable),
     ]
     subprocess.run(flags, check=True)
@@ -37,8 +37,8 @@ def main() -> int:
         "CFBundleDisplayName": "Sheng Orientation",
         "CFBundleExecutable": "ShengOrientation",
         "CFBundlePackageType": "APPL",
-        "CFBundleVersion": "1",
-        "CFBundleShortVersionString": "1.0",
+        "CFBundleVersion": "2",
+        "CFBundleShortVersionString": "2.0",
         "LSMinimumSystemVersion": "13.0",
         "NSHighResolutionCapable": True,
         "NSPrincipalClass": "NSApplication",
