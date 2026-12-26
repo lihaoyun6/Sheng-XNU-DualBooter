@@ -1,14 +1,13 @@
 #!/usr/bin/env python3
-"""Apply the QcomCamera ISP color and brightness enhancement patch.
+"""Apply the camera color and brightness patches for sheng.
 
-The sheng front/rear cameras share a freestanding RAW10->YUY2 ISP in the
-QcomCamera submodule.  The original simple pipeline (uniform auto-exposure,
-full gray-world AWB, plain sRGB gamma and no chroma boost) produced a dim and
-washed-out image compared with the stock Android camera.  The patch adds
-center-weighted metering, a slightly brighter auto-exposure target and higher
-digital-gain ceiling, softened white balance, mild contrast, and a 1.25x
-limited-range chroma boost.  The UVC format and sensor register tables are
-unchanged.
+The patches span two repositories:
+  * UniXNU-sheng device package: declare the UVC VS_COLORFORMAT matrix as
+    BT.709 (matching what macOS actually reports and what the ISP emits).
+  * UniXNU-sheng/drivers/QcomCamera: improve the shared RAW10->YUY2 ISP with
+    center-weighted metering, a brighter auto-exposure target and higher gain
+    ceiling, softened gray-world white balance, mild contrast, BT.709 limited
+    range conversion, and a 1.25x chroma saturation boost.
 """
 from __future__ import annotations
 
@@ -18,7 +17,14 @@ import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
-PATCH = ROOT / "patches/fix-camera-color/qcomcamera-color-enhancement.patch"
+PATCH_DIR = ROOT / "patches/fix-camera-color"
+DEVICE_PATCH = PATCH_DIR / "unixnu-sheng-uvc-bt709.patch"
+DRIVER_PATCH = PATCH_DIR / "qcomcamera-color-enhancement.patch"
+
+DEVICE_FILES = (
+    Path("package/ShengUvcProto.h"),
+    Path("package/tests/sheng_uvc_host.cpp"),
+)
 DRIVER_FILES = (
     Path("include/QcomCamIsp.h"),
     Path("src/QcomCamIsp.c"),
@@ -41,8 +47,8 @@ def git_apply(repo: Path, args: list[str]) -> subprocess.CompletedProcess[str]:
 
 def apply_patch(
     repo: Path,
-    patch: Path = PATCH,
-    expected_files: tuple[Path, ...] = DRIVER_FILES,
+    patch: Path,
+    expected_files: tuple[Path, ...],
 ) -> str:
     if not repo.is_dir():
         raise PatchError(f"patch target directory not found: {repo}")
@@ -68,19 +74,27 @@ def apply_patch(
     )
 
 
+def apply_all(device: Path) -> list[tuple[str, str]]:
+    device = device.resolve()
+    driver = device / "drivers/QcomCamera"
+    return [
+        ("unixnu-sheng", apply_patch(device, DEVICE_PATCH, DEVICE_FILES)),
+        ("qcomcamera", apply_patch(driver, DRIVER_PATCH, DRIVER_FILES)),
+    ]
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("sheng", type=Path, help="UniXNU-sheng checkout")
     args = parser.parse_args(argv)
-
-    driver = args.sheng.resolve() / "drivers/QcomCamera"
     try:
-        status = apply_patch(driver, PATCH)
-        print(f"{PATCH.name}: {status} ({driver})")
-        return 0
+        results = apply_all(args.sheng)
     except (PatchError, OSError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
+    for name, status in results:
+        print(f"camera-color {name}: {status}")
+    return 0
 
 
 if __name__ == "__main__":

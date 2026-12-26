@@ -1,5 +1,5 @@
 diff --git a/include/QcomCamIsp.h b/include/QcomCamIsp.h
-index 69b3828..6817a80 100644
+index 69b3828..31326e2 100644
 --- a/include/QcomCamIsp.h
 +++ b/include/QcomCamIsp.h
 @@ -1,7 +1,8 @@
@@ -13,8 +13,24 @@ index 69b3828..6817a80 100644
   */
  #ifndef QCOM_CAM_ISP_H
  #define QCOM_CAM_ISP_H
+@@ -25,13 +26,13 @@ uint16_t qcom_cam_raw10_px10(const uint8_t *row, uint32_t x);
+ /* Pack 4 10-bit pixels into 5 MIPI RAW10 bytes (inverse helper for verification/tests) */
+ void qcom_cam_raw10_pack4(uint8_t out[5], uint16_t p0, uint16_t p1, uint16_t p2, uint16_t p3);
+ 
+-/* Debayer packed RAW10 frame into BT.601 limited-range NV12.
++/* Debayer packed RAW10 frame into BT.709 limited-range NV12.
+  * Returns 0 on success, negative on invalid arguments or insufficient stride. */
+ int qcom_cam_debayer_raw10_to_nv12(const uint8_t *raw, uint32_t raw_w, uint32_t raw_h,
+                                    uint32_t raw_stride, QcomCamBayerFmt fmt,
+                                    uint8_t *nv12_dst, uint32_t dst_w, uint32_t dst_h);
+ 
+-/* Debayer packed RAW10 frame directly into BT.601 limited-range YUY2 (YUYV 4:2:2).
++/* Debayer packed RAW10 frame directly into BT.709 limited-range YUY2 (YUYV 4:2:2).
+  * Returns 0 on success, negative on invalid arguments or insufficient stride. */
+ int qcom_cam_debayer_raw10_to_yuy2(const uint8_t *raw, uint32_t raw_w, uint32_t raw_h,
+                                    uint32_t raw_stride, QcomCamBayerFmt fmt,
 diff --git a/src/QcomCamIsp.c b/src/QcomCamIsp.c
-index 3a8b133..a088bad 100644
+index 3a8b133..dd15f8e 100644
 --- a/src/QcomCamIsp.c
 +++ b/src/QcomCamIsp.c
 @@ -1,10 +1,23 @@
@@ -22,7 +38,7 @@ index 3a8b133..a088bad 100644
  /*
 - * QcomCamIsp.c - MIPI CSI-2 packed RAW10 -> BT.601 limited-range NV12 Bayer debayer
 - * with black-level subtraction, gray-world AWB, auto-exposure gain, and 2.2 sRGB gamma LUT.
-+ * QcomCamIsp.c - MIPI CSI-2 packed RAW10 -> BT.601 limited-range NV12/YUY2 Bayer debayer
++ * QcomCamIsp.c - MIPI CSI-2 packed RAW10 -> BT.709 limited-range NV12/YUY2 Bayer debayer
 + * with black-level subtraction, center-weighted auto-exposure gain, softened gray-world AWB,
 + * sRGB gamma LUT with a mild contrast curve, and chroma saturation boost.
   */
@@ -152,33 +168,48 @@ index 3a8b133..a088bad 100644
  }
  
  int qcom_cam_debayer_raw10_to_nv12(const uint8_t *raw, uint32_t raw_w, uint32_t raw_h,
-@@ -197,8 +236,8 @@ int qcom_cam_debayer_raw10_to_nv12(const uint8_t *raw, uint32_t raw_w, uint32_t
+@@ -195,10 +234,10 @@ int qcom_cam_debayer_raw10_to_nv12(const uint8_t *raw, uint32_t raw_w, uint32_t
+             uint8_t r8, g8, b8;
+             debayer_px_rgb(r0, r1, sx, fmt, blk, gain_r, gain_g, gain_b, &r8, &g8, &b8);
  
-             y_row[dx] = clamp_u8(((66 * r8 + 129 * g8 + 25 * b8 + 128) >> 8) + 16);
+-            y_row[dx] = clamp_u8(((66 * r8 + 129 * g8 + 25 * b8 + 128) >> 8) + 16);
++            y_row[dx] = clamp_u8(((47 * r8 + 157 * g8 + 16 * b8 + 128) >> 8) + 16);
              if (uv_row && ((dx & 1U) == 0U)) {
 -                uv_row[dx]      = clamp_u8(((-38 * r8 - 74 * g8 + 112 * b8 + 128) >> 8) + 128);
 -                uv_row[dx + 1U] = clamp_u8(((112 * r8 - 94 * g8 - 18 * b8 + 128) >> 8) + 128);
-+                uv_row[dx]      = chroma_map((-38 * r8 - 74 * g8 + 112 * b8 + 128) >> 8);
-+                uv_row[dx + 1U] = chroma_map((112 * r8 - 94 * g8 - 18 * b8 + 128) >> 8);
++                uv_row[dx]      = chroma_map((-26 * r8 - 87 * g8 + 112 * b8 + 128) >> 8);
++                uv_row[dx + 1U] = chroma_map((112 * r8 - 102 * g8 - 10 * b8 + 128) >> 8);
              }
          }
      }
-@@ -248,9 +287,9 @@ int qcom_cam_debayer_raw10_to_yuy2(const uint8_t *raw, uint32_t raw_w, uint32_t
+@@ -247,10 +286,10 @@ int qcom_cam_debayer_raw10_to_yuy2(const uint8_t *raw, uint32_t raw_w, uint32_t
+             const int32_t gm = ((int32_t)g0p + (int32_t)g1p) >> 1;
              const int32_t bm = ((int32_t)b0p + (int32_t)b1p) >> 1;
  
-             dst_row[dx * 2U + 0U] = clamp_u8(((66 * r0p + 129 * g0p + 25 * b0p + 128) >> 8) + 16);
+-            dst_row[dx * 2U + 0U] = clamp_u8(((66 * r0p + 129 * g0p + 25 * b0p + 128) >> 8) + 16);
 -            dst_row[dx * 2U + 1U] = clamp_u8(((-38 * rm - 74 * gm + 112 * bm + 128) >> 8) + 128);
-+            dst_row[dx * 2U + 1U] = chroma_map((-38 * rm - 74 * gm + 112 * bm + 128) >> 8);
-             dst_row[dx * 2U + 2U] = clamp_u8(((66 * r1p + 129 * g1p + 25 * b1p + 128) >> 8) + 16);
+-            dst_row[dx * 2U + 2U] = clamp_u8(((66 * r1p + 129 * g1p + 25 * b1p + 128) >> 8) + 16);
 -            dst_row[dx * 2U + 3U] = clamp_u8(((112 * rm - 94 * gm - 18 * bm + 128) >> 8) + 128);
-+            dst_row[dx * 2U + 3U] = chroma_map((112 * rm - 94 * gm - 18 * bm + 128) >> 8);
++            dst_row[dx * 2U + 0U] = clamp_u8(((47 * r0p + 157 * g0p + 16 * b0p + 128) >> 8) + 16);
++            dst_row[dx * 2U + 1U] = chroma_map((-26 * rm - 87 * gm + 112 * bm + 128) >> 8);
++            dst_row[dx * 2U + 2U] = clamp_u8(((47 * r1p + 157 * g1p + 16 * b1p + 128) >> 8) + 16);
++            dst_row[dx * 2U + 3U] = chroma_map((112 * rm - 102 * gm - 10 * bm + 128) >> 8);
          }
      }
      return 0;
 diff --git a/tests/cam_isp_host.c b/tests/cam_isp_host.c
-index f885817..e937208 100644
+index f885817..86451d2 100644
 --- a/tests/cam_isp_host.c
 +++ b/tests/cam_isp_host.c
+@@ -62,7 +62,7 @@ int main(void)
+     assert(qcom_cam_debayer_raw10_to_nv12(dummy_raw, 16, 16, 20, QCOM_CAM_BAYER_GRBG, dummy_dst, 7, 8) == -1);
+     assert(qcom_cam_debayer_raw10_to_nv12(dummy_raw, 16, 16, 16, QCOM_CAM_BAYER_GRBG, dummy_dst, 8, 8) == -2);
+ 
+-    /* 5. Neutral gray frame -> UV centered at ~128, Y within limited BT.601 range */
++    /* 5. Neutral gray frame -> UV centered at ~128, Y within limited BT.709 range */
+     const uint32_t rw = 64U, rh = 48U, rs = 80U, dw = 32U, dh = 24U;
+     const size_t raw_sz = (size_t)rs * rh;
+     const size_t nv12_sz = qcom_cam_nv12_bytes(dw, dh);
 @@ -113,6 +113,12 @@ int main(void)
      assert(qcom_cam_debayer_raw10_to_yuy2(raw, rw, rh, rs, QCOM_CAM_BAYER_GRBG, yuy2, dw, dh) == 0);
      assert(yuy2[0] == 16U && yuy2[1] == 128U && yuy2[2] == 16U && yuy2[3] == 128U);

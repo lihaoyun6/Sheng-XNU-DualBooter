@@ -877,12 +877,18 @@ diff --git a/package/ShengLed.cpp b/package/ShengLed.cpp
 
     def test_camera_color_patch_wired_and_applies_idempotently(self) -> None:
         patch_file = ROOT / "patches/fix-camera-color/qcomcamera-color-enhancement.patch"
+        device_patch_file = ROOT / "patches/fix-camera-color/unixnu-sheng-uvc-bt709.patch"
         self.assertTrue(patch_file.is_file(), patch_file)
-        text = patch_file.read_text()
+        self.assertTrue(device_patch_file.is_file(), device_patch_file)
+        text = patch_file.read_text() + "\n" + device_patch_file.read_text()
         for marker in (
+            "diff --git a/package/ShengUvcProto.h b/package/ShengUvcProto.h",
+            "diff --git a/package/tests/sheng_uvc_host.cpp b/package/tests/sheng_uvc_host.cpp",
             "diff --git a/include/QcomCamIsp.h b/include/QcomCamIsp.h",
             "diff --git a/src/QcomCamIsp.c b/src/QcomCamIsp.c",
             "diff --git a/tests/cam_isp_host.c b/tests/cam_isp_host.c",
+            "bMatrixCoefficients = BT.709",
+            "kConfigDesc[off + 5] == 1",
             "+    kAeTarget = 88,",
             "+    kAeMaxGain = 16 * 256,",
             "+    kAwbStrengthNum = 3,",
@@ -890,10 +896,13 @@ diff --git a/package/ShengLed.cpp b/package/ShengLed.cpp
             "+    kContrastNum = 17,",
             "const uint32_t w = (dx >= -10 && dx <= 10 && dy >= -6 && dy <= 6) ? 3U :",
             "*out_gain_r = blend_gain(gain_g, neutral_r, kAwbStrengthNum, kAwbStrengthDen);",
-            "uv_row[dx]      = chroma_map((-38 * r8 - 74 * g8 + 112 * b8 + 128) >> 8);",
+            "47 * r0p + 157 * g0p + 16 * b0p",
+            "chroma_map((-26 * r8 - 87 * g8 + 112 * b8 + 128) >> 8)",
             "Low-light neutral gray (~4 after black level) is exposed to a brighter midtone with neutral chroma.",
         ):
             self.assertIn(marker, text)
+        for expected in ("package/ShengUvcProto.h", "package/tests/sheng_uvc_host.cpp"):
+            self.assertIn(Path(expected), camera_color_patches.DEVICE_FILES)
         for expected in ("include/QcomCamIsp.h", "src/QcomCamIsp.c", "tests/cam_isp_host.c"):
             self.assertIn(Path(expected), camera_color_patches.DRIVER_FILES)
         self.assertIn(
