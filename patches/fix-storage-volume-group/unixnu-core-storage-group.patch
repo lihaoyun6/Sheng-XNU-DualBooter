@@ -1,7 +1,16 @@
 diff --git a/profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-owner-volume-group.patch b/profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-owner-volume-group.patch
-index 0894bea..a4396aa 100644
+index 0894bea..ae2632b 100644
 --- a/profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-owner-volume-group.patch
 +++ b/profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-owner-volume-group.patch
+@@ -452,7 +452,7 @@ diff --git a/iokit/bsddev/IOKitBSDInit.cpp b/iokit/bsddev/IOKitBSDInit.cpp
+ index 2b49e3c..2ee3c7a 100644
+ --- a/iokit/bsddev/IOKitBSDInit.cpp
+ +++ b/iokit/bsddev/IOKitBSDInit.cpp
+-@@ -1943,3 +1943,165 @@ IOVnodeGetEntitlement(vnode_t vnode, int64_t off, const char *entitlement)
++@@ -1943,3 +1943,169 @@ IOVnodeGetEntitlement(vnode_t vnode, int64_t off, const char *entitlement)
+  	}
+  	return value;
+  }
 @@ -588,21 +588,25 @@ index 2b49e3c..2ee3c7a 100644
  +			}
  +			IORegistryEntry *sys_container = sys_vol->copyParentEntry(gIOServicePlane);

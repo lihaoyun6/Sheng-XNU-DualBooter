@@ -414,6 +414,7 @@ diff --git a/package/ShengBattery.cpp b/package/ShengBattery.cpp
             "macos-owner-data-firmlinks.patch",
             "macos-owner-volume-group.patch",
             "baseSharesDataContainer",
+            "+@@ -1943,3 +1943,169 @@",
             "native_owner_data_diag",
             "native_ram_block_volume_seed_diag",
         ):
