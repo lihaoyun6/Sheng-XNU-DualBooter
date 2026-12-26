@@ -1,5 +1,172 @@
+diff --git a/profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-owner-data-firmlinks.patch b/profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-owner-data-firmlinks.patch
+index cde65a5..2272afb 100644
+--- a/profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-owner-data-firmlinks.patch
++++ b/profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-owner-data-firmlinks.patch
+@@ -13,7 +13,7 @@ diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
+ index 20cda24..095a12b 100644
+ --- a/bsd/kern/kern_exec.c
+ +++ b/bsd/kern/kern_exec.c
+-@@ -8975,6 +8975,210 @@ done:
++@@ -8975,6 +8975,290 @@ done:
+  }
+  #endif
+  
+@@ -33,14 +33,58 @@ index 20cda24..095a12b 100644
+ +volatile int native_owner_firmlink_count = 0;
+ +volatile int native_owner_firmlink_skipped = 0;
+ +volatile int native_owner_firmlink_status = -1;
+++volatile int native_owner_firmlink_already = 0;
+++volatile int native_owner_firmlink_parse = 0, native_owner_firmlink_srcfail = 0,
+++    native_owner_firmlink_tgtfail = 0, native_owner_firmlink_typefail = 0,
+++    native_owner_firmlink_setfail = 0;
+++volatile int native_owner_firmlink_private_stage = 0, native_owner_firmlink_private_error = 0,
+++    native_owner_firmlink_private_src = 0, native_owner_firmlink_private_tgt = 0,
+++    native_owner_firmlink_private_mount = 0;
+++#if defined(XNU_NATIVE_RAM_BLOCK) && XNU_NATIVE_RAM_BLOCK
+++extern const char *native_ram_block_volume_seed_diag(void);
+++#endif
+++static char native_owner_data_diag_text[512];
+++
+++static const char *
+++native_owner_data_diag(void)
+++{
+++	const char *text = "";
+++#if defined(XNU_NATIVE_RAM_BLOCK) && XNU_NATIVE_RAM_BLOCK
+++	text = native_ram_block_volume_seed_diag();
+++#endif
+++	snprintf(native_owner_data_diag_text, sizeof(native_owner_data_diag_text),
+++	    "stage=%d status=%d ro=%d dev=%s fl=%d/%d/%d al=%d fp=%d:%d:%d/%d/%d fc=%d/%d/%d/%d/%d seed=%s",
+++	    native_owner_data_stage, native_owner_data_status, native_owner_data_readonly,
+++	    native_owner_data_device_path[0] != '\0' ? native_owner_data_device_path : "-",
+++	    native_owner_firmlink_count, native_owner_firmlink_skipped, native_owner_firmlink_status,
+++	    native_owner_firmlink_already,
+++	    native_owner_firmlink_private_stage, native_owner_firmlink_private_error,
+++	    native_owner_firmlink_private_src, native_owner_firmlink_private_tgt, native_owner_firmlink_private_mount,
+++	    native_owner_firmlink_parse, native_owner_firmlink_srcfail, native_owner_firmlink_tgtfail,
+++	    native_owner_firmlink_typefail, native_owner_firmlink_setfail,
+++	    text != NULL && text[0] != '\0' ? text : "no diagnosis");
+++	return native_owner_data_diag_text;
+++}
+ +
+ +static int
+ +native_owner_data_firmlinks(vfs_context_t ctx)
+ +{
+-+	vnode_t list = NULLVP;
+++	vnode_t list = NULLVP, mount_root = NULLVP;
+++	mount_t data_mount = NULL;
+ +	off_t size = 0;
+ +	int error, resid = 0, linked = 0, skipped = 0, has_private = 0;
+ +	char *buffer = NULL, *target_path = kalloc_data(MAXPATHLEN, Z_WAITOK | Z_ZERO);
+++	native_owner_firmlink_count = native_owner_firmlink_skipped = 0;
+++	native_owner_firmlink_already = 0;
+++	native_owner_firmlink_parse = native_owner_firmlink_srcfail = 0;
+++	native_owner_firmlink_tgtfail = native_owner_firmlink_typefail = native_owner_firmlink_setfail = 0;
+++	native_owner_firmlink_private_stage = native_owner_firmlink_private_error = 0;
+++	native_owner_firmlink_private_src = native_owner_firmlink_private_tgt = 0;
+++	native_owner_firmlink_private_mount = 0;
+++	if (!vnode_lookup(NATIVE_OWNER_DATA_MOUNT_POINT, 0, &mount_root, ctx)) {
+++		data_mount = vnode_mount(mount_root);
+++		vnode_put(mount_root);
+++	}
+ +
+ +	error = vnode_lookup("/usr/share/firmlinks", 0, &list, ctx);
+ +	if (error) goto done;
+@@ -57,26 +101,62 @@ index 20cda24..095a12b 100644
+ +		next = strchr(line, '\n');
+ +		if (next) *next++ = '\0';
+ +		char *relative = strchr(line, '\t');
+-+		if (!relative || line[0] != '/' || relative[1] == '\0' || relative[1] == '/') { skipped++; continue; }
+++		if (!relative || line[0] != '/' || relative[1] == '\0' || relative[1] == '/') {
+++			native_owner_firmlink_parse++;
+++			if (!strcmp(line, "/private")) native_owner_firmlink_private_stage = 1;
+++			skipped++; continue;
+++		}
+ +		*relative++ = '\0';
+ +		if (strlcpy(target_path, NATIVE_OWNER_DATA_MOUNT_POINT "/", MAXPATHLEN) >= MAXPATHLEN ||
+-+		    strlcat(target_path, relative, MAXPATHLEN) >= MAXPATHLEN) { skipped++; continue; }
+++		    strlcat(target_path, relative, MAXPATHLEN) >= MAXPATHLEN) {
+++			native_owner_firmlink_parse++;
+++			if (!strcmp(line, "/private")) native_owner_firmlink_private_stage = 2;
+++			skipped++; continue;
+++		}
+ +		vnode_t source = NULLVP, target = NULLVP;
+ +		int result = vnode_lookup(line, VNODE_LOOKUP_NOFOLLOW, &source, ctx);
+-+		if (!result) result = vnode_lookup(target_path, VNODE_LOOKUP_NOFOLLOW, &target, ctx);
+-+		if (!result && (vnode_vtype(source) != VDIR || vnode_vtype(target) != VDIR ||
+-+		    vnode_mount(source) == vnode_mount(target))) result = ENOTDIR;
+-+		if (!result) result = vnode_setasfirmlink(source, target);
+++		int stage = 0, srcType = 0, tgtType = 0, sameMount = 0, already = 0;
+++		if (result) {
+++			stage = 3; native_owner_firmlink_srcfail++;
+++		} else {
+++			result = vnode_lookup(target_path, VNODE_LOOKUP_NOFOLLOW, &target, ctx);
+++			if (result) {
+++				stage = 4; native_owner_firmlink_tgtfail++;
+++			} else {
+++				srcType = vnode_vtype(source); tgtType = vnode_vtype(target);
+++				sameMount = vnode_mount(source) == vnode_mount(target);
+++				if (srcType == VDIR && tgtType == VDIR && sameMount && source == target &&
+++				    data_mount != NULL && vnode_mount(source) == data_mount) {
+++					already = 1; native_owner_firmlink_already++;
+++				} else if (srcType != VDIR || tgtType != VDIR || sameMount) {
+++					result = ENOTDIR; stage = 5; native_owner_firmlink_typefail++;
+++				} else {
+++					result = vnode_setasfirmlink(source, target);
+++					if (result) { stage = 6; native_owner_firmlink_setfail++; }
+++				}
+++			}
+++		}
+ +		if (target) vnode_put(target);
+ +		if (source) vnode_put(source);
+ +		if (result) {
+++			if (!strcmp(line, "/private")) {
+++				native_owner_firmlink_private_stage = stage;
+++				native_owner_firmlink_private_error = result;
+++				native_owner_firmlink_private_src = srcType;
+++				native_owner_firmlink_private_tgt = tgtType;
+++				native_owner_firmlink_private_mount = sameMount;
+++			}
+ +			/* An entry for content this system does not ship (/AppleInternal) has no source or target. */
+-+			printf("owner Data: firmlink %s -> %s not set: %d\n", line, target_path, result);
+++			printf("owner Data: firmlink %s -> %s not set: %d (stage %d)\n", line, target_path, result, stage);
+ +			skipped++;
+ +			continue;
+ +		}
+++		if (already) printf("owner Data: firmlink %s already resolves on Data\n", line);
+ +		linked++;
+-+		if (!strcmp(line, "/private")) has_private = 1;
+++		if (!strcmp(line, "/private")) {
+++			has_private = 1;
+++			native_owner_firmlink_private_stage = 7;
+++		}
+ +	}
+ +	if (!has_private) error = ENOENT;
+ +done:
+@@ -224,7 +304,7 @@ index 20cda24..095a12b 100644
+  static int
+  load_init_program_at_path(proc_t p, user_addr_t scratch_addr, const char* path, user_addr_t envp)
+  {
+-@@ -9126,7 +9330,12 @@ load_init_program(proc_t p)
++@@ -9126,7 +9410,16 @@ load_init_program(proc_t p)
+  #endif
+  #if defined(XNU_OWNER_DATA_MOUNT) && XNU_OWNER_DATA_MOUNT
+  	boot_progress_stage("Data mount enter");
+@@ -235,7 +315,12 @@ index 20cda24..095a12b 100644
+  	int data_error = native_owner_data_prepare(p, (user_addr_t)scratch_addr);
+ +#endif
+  	boot_progress_stage("Data mount returned");
+- 	if (data_error) panic("offline scratch Data mount failed: %d", data_error);
++-	if (data_error) panic("offline scratch Data mount failed: %d", data_error);
+++#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
+++	if (data_error) panic("offline scratch Data mount failed: %d (%s)", data_error, native_owner_data_diag());
+++#else
+++	if (data_error) panic("offline scratch Data mount failed: %d", data_error);
+++#endif
+  #if defined(XNU_BOOT_PROGRESS) && XNU_BOOT_PROGRESS
+ diff --git a/bsd/vfs/vfs_lookup.c b/bsd/vfs/vfs_lookup.c
+ index b8cf563..9ab1385 100644
 diff --git a/profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-owner-volume-group.patch b/profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-owner-volume-group.patch
-index 0894bea..0b5b354 100644
+index 0894bea..12bae5d 100644
 --- a/profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-owner-volume-group.patch
 +++ b/profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-owner-volume-group.patch
 @@ -1,31 +1,17 @@
@@ -602,7 +769,7 @@ index 0894bea..0b5b354 100644
   			/* filesystem is small enough to be reported honestly */
   			sfs.f_bsize = (user32_long_t)sfsp->f_bsize;
   			sfs.f_iosize = (user32_long_t)sfsp->f_iosize;
-@@ -448,29 +860,412 @@ index 79947ec..739c08d 100644
+@@ -448,29 +860,519 @@ index 79947ec..739c08d 100644
   		}
   		sfs.f_files = (user32_long_t)sfsp->f_files;
   		sfs.f_ffree = (user32_long_t)sfsp->f_ffree;
@@ -634,7 +801,103 @@ index 0894bea..0b5b354 100644
 +diff --git a/iokit/Kernel/IOUserClient.cpp b/iokit/Kernel/IOUserClient.cpp
 +--- a/iokit/Kernel/IOUserClient.cpp
 ++++ b/iokit/Kernel/IOUserClient.cpp
-+@@ -3645,15 +3645,297 @@
++@@ -2729,25 +2729,85 @@
++ }
++ 
+++#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
+++extern "C" bool native_union_get_paired_bsd_names(char *sys_buf, size_t sys_len,
+++    char *data_buf, size_t data_len);
+++static bool native_rosv_volgroup_excluded_proc(void);
+++
+++static const char *
+++native_rosv_bsd_slice_suffix(const char *bsd_name)
+++{
+++	const char *s = (bsd_name != NULL) ? strrchr(bsd_name, 's') : NULL;
+++	if (s == NULL || s == bsd_name || s[1] == '\0') {
+++		return NULL;
+++	}
+++	for (const char *p = s + 1; *p != '\0'; p++) {
+++		if (*p < '0' || *p > '9') {
+++			return NULL;
+++		}
+++	}
+++	return s;
+++}
+++
+++static void
+++native_rosv_rewrite_matching_alias(OSDictionary *dict)
+++{
+++	if (dict == NULL || native_rosv_volgroup_excluded_proc()) {
+++		return;
+++	}
+++	OSObject *bsdObj = dict->getObject(kIOBSDNameKey);
+++	OSString *bsdStr = OSDynamicCast(OSString, bsdObj);
+++	if (bsdStr == NULL || bsdStr->getCStringNoCopy() == NULL) {
+++		return;
+++	}
+++	const char *requested = bsdStr->getCStringNoCopy();
+++	char sys_bsd[32], data_bsd[32], alias[32];
+++	if (!native_union_get_paired_bsd_names(sys_bsd, sizeof(sys_bsd),
+++	    data_bsd, sizeof(data_bsd)) || strcmp(sys_bsd, data_bsd) == 0) {
+++		return;
+++	}
+++	const char *sys_s = native_rosv_bsd_slice_suffix(sys_bsd);
+++	const char *data_s = native_rosv_bsd_slice_suffix(data_bsd);
+++	if (sys_s == NULL || data_s == NULL) {
+++		return;
+++	}
+++	size_t prefix_len = (size_t)(sys_s - sys_bsd);
+++	if (prefix_len + strlen(data_s) + 1 > sizeof(alias)) {
+++		return;
+++	}
+++	memcpy(alias, sys_bsd, prefix_len);
+++	strlcpy(alias + prefix_len, data_s, sizeof(alias) - prefix_len);
+++	if (strcmp(requested, alias) != 0) {
+++		return;
+++	}
+++	OSString *replacement = OSString::withCString(data_bsd);
+++	if (replacement == NULL) {
+++		return;
+++	}
+++	(void)dict->setObject(kIOBSDNameKey, replacement);
+++	replacement->release();
+++}
+++#endif
++ static kern_return_t
++ internal_io_service_get_matching_services(
++ 	mach_port_t main_port,
++ 	const char * matching,
++ 	mach_msg_type_number_t matching_size,
++ 	io_iterator_t *existing )
++ {
++ 	kern_return_t       kr;
++ 	OSObject *          obj;
++ 	OSDictionary *      dict;
++ 
++ 	if (main_port != main_device_port) {
++ 		return kIOReturnNotPrivileged;
++ 	}
++ 
++ 	assert(matching_size);
++ 	obj = OSUnserializeXML(matching, matching_size);
++ 
++ 	if ((dict = OSDynamicCast( OSDictionary, obj))) {
++ 		IOTaskRegistryCompatibilityMatching(current_task(), dict);
+++		native_rosv_rewrite_matching_alias(dict);
++ 		*existing = IOUserIterator::withIterator(IOService::getMatchingServices( dict ));
++ 		kr = kIOReturnSuccess;
++ 	} else {
++@@ -2829,8 +2889,9 @@
++ 	assert(matching_size);
++ 	obj = OSUnserializeXML(matching, matching_size);
++ 
++ 	if ((dict = OSDynamicCast( OSDictionary, obj))) {
++ 		IOTaskRegistryCompatibilityMatching(current_task(), dict);
+++		native_rosv_rewrite_matching_alias(dict);
++ 		*service = IOService::copyMatchingService( dict );
++ 		kr = *service ? kIOReturnSuccess : kIOReturnNotFound;
++ 	} else {
++@@ -3645,15 +3706,308 @@
 + 	*entry_id = entry->getRegistryEntryID();
 + 
 + 	return kIOReturnSuccess;
@@ -756,7 +1019,9 @@ index 0894bea..0b5b354 100644
 ++	bool want_role_val = (strcmp(name, "RoleValue") == 0);
 ++	bool want_role = (!want_role_val && strcmp(name, "Role") == 0);
 ++	bool want_vg_uuid = (!want_role_val && !want_role && strcmp(name, "VolGroupUUID") == 0);
-++	if (!want_role_val && !want_role && !want_vg_uuid) {
+++	bool want_group_mnt = (!want_role_val && !want_role && !want_vg_uuid &&
+++	    strcmp(name, "VolGroupMntFromName") == 0);
+++	if (!want_role_val && !want_role && !want_vg_uuid && !want_group_mnt) {
 ++		return NULL;
 ++	}
 ++	if (!entry->metaCast("AppleAPFSVolume") || native_rosv_volgroup_excluded_proc()) {
@@ -774,6 +1039,15 @@ index 0894bea..0b5b354 100644
 ++	 * SystemOS volume mounted at "/" needs a synthetic group identity. */
 ++	if (native_rosv_real_volgroup_uuid(entry)) {
 ++		return NULL;
+++	}
+++	if (want_group_mnt) {
+++		char dev_path[40] = "/dev/";
+++		size_t bsd_len = strlen(sys_bsd);
+++		if (bsd_len + sizeof("/dev/") > sizeof(dev_path)) {
+++			return NULL;
+++		}
+++		memcpy(dev_path + sizeof("/dev/") - 1, sys_bsd, bsd_len + 1);
+++		return OSString::withCString(dev_path);
 ++	}
 ++	if (want_role_val) {
 ++		return OSNumber::withNumber(0x1ULL, 16);
@@ -818,7 +1092,7 @@ index 0894bea..0b5b354 100644
 ++static void
 ++native_rosv_override_properties(IORegistryEntry *entry, OSDictionary *dict)
 ++{
-++	static const char * const names[] = { "RoleValue", "Role", "VolGroupUUID" };
+++	static const char * const names[] = { "RoleValue", "Role", "VolGroupUUID", "VolGroupMntFromName" };
 ++	if (!entry || !dict || !native_rosv_needs_properties(entry)) {
 ++		return;
 ++	}
@@ -932,7 +1206,7 @@ index 0894bea..0b5b354 100644
 + 
 + 	obj = regEntry->copyProperty(name);
 + 	if (obj) {
-+@@ -3820,6 +4102,10 @@
++@@ -3820,6 +4174,10 @@
 + 	}
 + #endif
 + 
@@ -943,7 +1217,7 @@ index 0894bea..0b5b354 100644
 + 	obj = entry->copyProperty( property_name,
 + 	    IORegistryEntry::getPlane( plane ), options );
 + 	if (!obj) {
-+@@ -3940,14 +4226,34 @@
++@@ -3940,14 +4298,34 @@
 + 			dict->removeObject(gIOUserServicePropertiesKey);
 + 			dict->removeObject(gIOCompatibilityPropertiesKey);
 + 			dict->merge(OSDynamicCast(OSDictionary, compatProperties));
@@ -980,7 +1254,7 @@ index 0894bea..0b5b354 100644
 + 	}
 + 
 + 	if (kIOReturnSuccess == err) {
-+@@ -4228,8 +4534,15 @@
++@@ -4228,8 +4606,15 @@
 + {
 + 	CHECK( IORegistryEntry, registry_entry, entry );
 + 
@@ -1029,7 +1303,7 @@ index 0894bea..0b5b354 100644
  + */
  +static IOService *
  +native_copy_apfs_volume(const char *mntfrom)
-@@ -503,30 +1298,7 @@ index 2b49e3c..2ee3c7a 100644
+@@ -503,30 +1405,7 @@ index 2b49e3c..2ee3c7a 100644
  +	return found;
  +}
  +
@@ -1060,7 +1334,7 @@ index 0894bea..0b5b354 100644
  +
  +extern "C" void
  +native_owner_macos_data_device_internal(const char *data_mntfrom)
-@@ -567,54 +1339,4 @@ index 2b49e3c..2ee3c7a 100644
+@@ -567,54 +1446,4 @@ index 2b49e3c..2ee3c7a 100644
  +	}
  +	vol->release();
  +}
@@ -1581,170 +1855,3 @@ index 982d02f..61b43a5 100644
      if not seed.is_file() and seed_tool:
          data_gib_raw = os.environ.get('UNIXNU_DATA_GIB', '').strip()
          if data_gib_raw:
-diff --git a/profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-owner-data-firmlinks.patch b/profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-owner-data-firmlinks.patch
-index cde65a5..2272afb 100644
---- a/profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-owner-data-firmlinks.patch
-+++ b/profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-owner-data-firmlinks.patch
-@@ -13,7 +13,7 @@ diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
- index 20cda24..095a12b 100644
- --- a/bsd/kern/kern_exec.c
- +++ b/bsd/kern/kern_exec.c
--@@ -8975,6 +8975,210 @@ done:
-+@@ -8975,6 +8975,290 @@ done:
-  }
-  #endif
-  
-@@ -33,14 +33,58 @@ index 20cda24..095a12b 100644
- +volatile int native_owner_firmlink_count = 0;
- +volatile int native_owner_firmlink_skipped = 0;
- +volatile int native_owner_firmlink_status = -1;
-++volatile int native_owner_firmlink_already = 0;
-++volatile int native_owner_firmlink_parse = 0, native_owner_firmlink_srcfail = 0,
-++    native_owner_firmlink_tgtfail = 0, native_owner_firmlink_typefail = 0,
-++    native_owner_firmlink_setfail = 0;
-++volatile int native_owner_firmlink_private_stage = 0, native_owner_firmlink_private_error = 0,
-++    native_owner_firmlink_private_src = 0, native_owner_firmlink_private_tgt = 0,
-++    native_owner_firmlink_private_mount = 0;
-++#if defined(XNU_NATIVE_RAM_BLOCK) && XNU_NATIVE_RAM_BLOCK
-++extern const char *native_ram_block_volume_seed_diag(void);
-++#endif
-++static char native_owner_data_diag_text[512];
-++
-++static const char *
-++native_owner_data_diag(void)
-++{
-++	const char *text = "";
-++#if defined(XNU_NATIVE_RAM_BLOCK) && XNU_NATIVE_RAM_BLOCK
-++	text = native_ram_block_volume_seed_diag();
-++#endif
-++	snprintf(native_owner_data_diag_text, sizeof(native_owner_data_diag_text),
-++	    "stage=%d status=%d ro=%d dev=%s fl=%d/%d/%d al=%d fp=%d:%d:%d/%d/%d fc=%d/%d/%d/%d/%d seed=%s",
-++	    native_owner_data_stage, native_owner_data_status, native_owner_data_readonly,
-++	    native_owner_data_device_path[0] != '\0' ? native_owner_data_device_path : "-",
-++	    native_owner_firmlink_count, native_owner_firmlink_skipped, native_owner_firmlink_status,
-++	    native_owner_firmlink_already,
-++	    native_owner_firmlink_private_stage, native_owner_firmlink_private_error,
-++	    native_owner_firmlink_private_src, native_owner_firmlink_private_tgt, native_owner_firmlink_private_mount,
-++	    native_owner_firmlink_parse, native_owner_firmlink_srcfail, native_owner_firmlink_tgtfail,
-++	    native_owner_firmlink_typefail, native_owner_firmlink_setfail,
-++	    text != NULL && text[0] != '\0' ? text : "no diagnosis");
-++	return native_owner_data_diag_text;
-++}
- +
- +static int
- +native_owner_data_firmlinks(vfs_context_t ctx)
- +{
--+	vnode_t list = NULLVP;
-++	vnode_t list = NULLVP, mount_root = NULLVP;
-++	mount_t data_mount = NULL;
- +	off_t size = 0;
- +	int error, resid = 0, linked = 0, skipped = 0, has_private = 0;
- +	char *buffer = NULL, *target_path = kalloc_data(MAXPATHLEN, Z_WAITOK | Z_ZERO);
-++	native_owner_firmlink_count = native_owner_firmlink_skipped = 0;
-++	native_owner_firmlink_already = 0;
-++	native_owner_firmlink_parse = native_owner_firmlink_srcfail = 0;
-++	native_owner_firmlink_tgtfail = native_owner_firmlink_typefail = native_owner_firmlink_setfail = 0;
-++	native_owner_firmlink_private_stage = native_owner_firmlink_private_error = 0;
-++	native_owner_firmlink_private_src = native_owner_firmlink_private_tgt = 0;
-++	native_owner_firmlink_private_mount = 0;
-++	if (!vnode_lookup(NATIVE_OWNER_DATA_MOUNT_POINT, 0, &mount_root, ctx)) {
-++		data_mount = vnode_mount(mount_root);
-++		vnode_put(mount_root);
-++	}
- +
- +	error = vnode_lookup("/usr/share/firmlinks", 0, &list, ctx);
- +	if (error) goto done;
-@@ -57,26 +101,62 @@ index 20cda24..095a12b 100644
- +		next = strchr(line, '\n');
- +		if (next) *next++ = '\0';
- +		char *relative = strchr(line, '\t');
--+		if (!relative || line[0] != '/' || relative[1] == '\0' || relative[1] == '/') { skipped++; continue; }
-++		if (!relative || line[0] != '/' || relative[1] == '\0' || relative[1] == '/') {
-++			native_owner_firmlink_parse++;
-++			if (!strcmp(line, "/private")) native_owner_firmlink_private_stage = 1;
-++			skipped++; continue;
-++		}
- +		*relative++ = '\0';
- +		if (strlcpy(target_path, NATIVE_OWNER_DATA_MOUNT_POINT "/", MAXPATHLEN) >= MAXPATHLEN ||
--+		    strlcat(target_path, relative, MAXPATHLEN) >= MAXPATHLEN) { skipped++; continue; }
-++		    strlcat(target_path, relative, MAXPATHLEN) >= MAXPATHLEN) {
-++			native_owner_firmlink_parse++;
-++			if (!strcmp(line, "/private")) native_owner_firmlink_private_stage = 2;
-++			skipped++; continue;
-++		}
- +		vnode_t source = NULLVP, target = NULLVP;
- +		int result = vnode_lookup(line, VNODE_LOOKUP_NOFOLLOW, &source, ctx);
--+		if (!result) result = vnode_lookup(target_path, VNODE_LOOKUP_NOFOLLOW, &target, ctx);
--+		if (!result && (vnode_vtype(source) != VDIR || vnode_vtype(target) != VDIR ||
--+		    vnode_mount(source) == vnode_mount(target))) result = ENOTDIR;
--+		if (!result) result = vnode_setasfirmlink(source, target);
-++		int stage = 0, srcType = 0, tgtType = 0, sameMount = 0, already = 0;
-++		if (result) {
-++			stage = 3; native_owner_firmlink_srcfail++;
-++		} else {
-++			result = vnode_lookup(target_path, VNODE_LOOKUP_NOFOLLOW, &target, ctx);
-++			if (result) {
-++				stage = 4; native_owner_firmlink_tgtfail++;
-++			} else {
-++				srcType = vnode_vtype(source); tgtType = vnode_vtype(target);
-++				sameMount = vnode_mount(source) == vnode_mount(target);
-++				if (srcType == VDIR && tgtType == VDIR && sameMount && source == target &&
-++				    data_mount != NULL && vnode_mount(source) == data_mount) {
-++					already = 1; native_owner_firmlink_already++;
-++				} else if (srcType != VDIR || tgtType != VDIR || sameMount) {
-++					result = ENOTDIR; stage = 5; native_owner_firmlink_typefail++;
-++				} else {
-++					result = vnode_setasfirmlink(source, target);
-++					if (result) { stage = 6; native_owner_firmlink_setfail++; }
-++				}
-++			}
-++		}
- +		if (target) vnode_put(target);
- +		if (source) vnode_put(source);
- +		if (result) {
-++			if (!strcmp(line, "/private")) {
-++				native_owner_firmlink_private_stage = stage;
-++				native_owner_firmlink_private_error = result;
-++				native_owner_firmlink_private_src = srcType;
-++				native_owner_firmlink_private_tgt = tgtType;
-++				native_owner_firmlink_private_mount = sameMount;
-++			}
- +			/* An entry for content this system does not ship (/AppleInternal) has no source or target. */
--+			printf("owner Data: firmlink %s -> %s not set: %d\n", line, target_path, result);
-++			printf("owner Data: firmlink %s -> %s not set: %d (stage %d)\n", line, target_path, result, stage);
- +			skipped++;
- +			continue;
- +		}
-++		if (already) printf("owner Data: firmlink %s already resolves on Data\n", line);
- +		linked++;
--+		if (!strcmp(line, "/private")) has_private = 1;
-++		if (!strcmp(line, "/private")) {
-++			has_private = 1;
-++			native_owner_firmlink_private_stage = 7;
-++		}
- +	}
- +	if (!has_private) error = ENOENT;
- +done:
-@@ -224,7 +304,7 @@ index 20cda24..095a12b 100644
-  static int
-  load_init_program_at_path(proc_t p, user_addr_t scratch_addr, const char* path, user_addr_t envp)
-  {
--@@ -9126,7 +9330,12 @@ load_init_program(proc_t p)
-+@@ -9126,7 +9410,16 @@ load_init_program(proc_t p)
-  #endif
-  #if defined(XNU_OWNER_DATA_MOUNT) && XNU_OWNER_DATA_MOUNT
-  	boot_progress_stage("Data mount enter");
-@@ -235,7 +315,12 @@ index 20cda24..095a12b 100644
-  	int data_error = native_owner_data_prepare(p, (user_addr_t)scratch_addr);
- +#endif
-  	boot_progress_stage("Data mount returned");
-- 	if (data_error) panic("offline scratch Data mount failed: %d", data_error);
-+-	if (data_error) panic("offline scratch Data mount failed: %d", data_error);
-++#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
-++	if (data_error) panic("offline scratch Data mount failed: %d (%s)", data_error, native_owner_data_diag());
-++#else
-++	if (data_error) panic("offline scratch Data mount failed: %d", data_error);
-++#endif
-  #if defined(XNU_BOOT_PROGRESS) && XNU_BOOT_PROGRESS
- diff --git a/bsd/vfs/vfs_lookup.c b/bsd/vfs/vfs_lookup.c
- index b8cf563..9ab1385 100644
