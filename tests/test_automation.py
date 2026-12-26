@@ -412,6 +412,8 @@ diff --git a/package/ShengBattery.cpp b/package/ShengBattery.cpp
             "1024**4",
             "seed_mod.new_volume(work / 'scratch.cdr', '2g') as scratch",
             "macos-owner-data-firmlinks.patch",
+            "macos-owner-volume-group.patch",
+            "baseSharesDataContainer",
             "native_owner_data_diag",
             "native_ram_block_volume_seed_diag",
         ):
@@ -474,6 +476,10 @@ diff --git a/package/ShengBattery.cpp b/package/ShengBattery.cpp
         )
         self.assertIn(
             Path("profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-owner-data-firmlinks.patch"),
+            storage_patches.CORE_FILES,
+        )
+        self.assertIn(
+            Path("profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-owner-volume-group.patch"),
             storage_patches.CORE_FILES,
         )
         self.assertIn(

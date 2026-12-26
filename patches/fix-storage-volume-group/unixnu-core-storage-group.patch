@@ -1,3 +1,42 @@
+diff --git a/profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-owner-volume-group.patch b/profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-owner-volume-group.patch
+index 0894bea..a4396aa 100644
+--- a/profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-owner-volume-group.patch
++++ b/profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-owner-volume-group.patch
+@@ -588,21 +588,25 @@ index 2b49e3c..2ee3c7a 100644
+ +			}
+ +			IORegistryEntry *sys_container = sys_vol->copyParentEntry(gIOServicePlane);
+ +			IORegistryEntry *data_container = data_vol->copyParentEntry(gIOServicePlane);
+++			IORegistryEntry *base_container = (base_vol != NULL && base_vol != sys_vol) ?
+++			    base_vol->copyParentEntry(gIOServicePlane) : NULL;
+++			/* A combined container already holds base System + Data as one real group:
+++			 * do not add a second System volume (SystemOS) to that container. */
+++			bool baseSharesDataContainer = base_container != NULL && base_container == data_container;
+ +			if (sys_container != NULL && data_container != NULL && sys_container != data_container &&
+ +			    sys_container->metaCast("AppleAPFSContainer") != NULL &&
+ +			    data_container->metaCast("AppleAPFSContainer") != NULL) {
+ +				data_vol->attachToParent(sys_container, gIOServicePlane);
+-+				sys_vol->attachToParent(data_container, gIOServicePlane);
+-+			}
+-+			if (base_vol != NULL && base_vol != sys_vol) {
+-+				IORegistryEntry *base_container = base_vol->copyParentEntry(gIOServicePlane);
+-+				if (base_container != NULL && base_container != sys_container &&
+-+				    base_container != data_container &&
+-+				    base_container->metaCast("AppleAPFSContainer") != NULL) {
+-+					data_vol->attachToParent(base_container, gIOServicePlane);
+++				if (!baseSharesDataContainer) {
+++					sys_vol->attachToParent(data_container, gIOServicePlane);
+ +				}
+-+				OSSafeReleaseNULL(base_container);
+ +			}
+++			if (base_container != NULL && base_container != sys_container &&
+++			    base_container != data_container &&
+++			    base_container->metaCast("AppleAPFSContainer") != NULL) {
+++				data_vol->attachToParent(base_container, gIOServicePlane);
+++			}
+++			OSSafeReleaseNULL(base_container);
+ +			OSSafeReleaseNULL(data_container);
+ +			OSSafeReleaseNULL(sys_container);
+ +			IOLog("owner Data: APFS volume group %s (%s System, %s Data)\n",
 diff --git a/scripts/build-sheng-source-storage.py b/scripts/build-sheng-source-storage.py
 index d4e2b65..e353691 100644
 --- a/scripts/build-sheng-source-storage.py

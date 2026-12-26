@@ -33,6 +33,7 @@ CORE_FILES = (
     Path("scripts/build-sheng-source-storage.py"),
     Path("scripts/unixnu/runtime.py"),
     Path("profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-owner-data-firmlinks.patch"),
+    Path("profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-owner-volume-group.patch"),
 )
 DARWINBOOT_FILES = (
     Path("DarwinBootPkg/Driver/PackedRamdisk.h"),
