@@ -32,6 +32,7 @@ import apply_fix_camera_privacy_led_patches as camera_led_patches
 import apply_fix_camera_color_patches as camera_color_patches
 import apply_fix_audio_hal_split_patches as audio_hal_patches
 import apply_fix_orientation_sns_patches as orientation_sns_patches
+import apply_fix_display_rotation_patches as display_rotation_patches
 
 MIB = 1 << 20
 GIB = 1 << 30
@@ -225,6 +226,10 @@ def apply_patch(device_dir: Path, partition_gib: int, data_gib: int | None = Non
     # Apply the kernel ADSP SNS orientation infrastructure patch.
     if orientation_sns_patches.main([str(device_dir)]) != 0:
         raise PatchError("failed to apply fix-orientation-sns patches")
+
+    # Apply the GopFramebuffer runtime rotation capability patch to UniXNU.
+    if display_rotation_patches.main([str(unixnu_dir)]) != 0:
+        raise PatchError("failed to apply fix-display-rotation patches")
 
     # Apply the split Speaker/Microphone audio HAL patch to the device package.
     if audio_hal_patches.main([str(device_dir)]) != 0:

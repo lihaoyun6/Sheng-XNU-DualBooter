@@ -1,0 +1,62 @@
+diff --git a/NativeLegacyDisplay.cpp b/NativeLegacyDisplay.cpp
+index a43cdb4..01e931a 100644
+--- a/NativeLegacyDisplay.cpp
++++ b/NativeLegacyDisplay.cpp
+@@ -1219,7 +1219,7 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
+     void startDirect() {
+         unsigned mode=2;PE_parse_boot_argn("dpu-scanout",&mode,sizeof(mode));
+         if(mode<2 || !&native_ufs_dpu_map || !&native_ufs_dpu_state || !(native_ufs_dpu_state>>31) || !primary) {
+-            publishOneLayer();removeProperty("IOMFBDisableFlip");return;
++            publishOneLayer();return;
+         }
+         IODeviceMemory *memory=IODeviceMemory::withRange(0xae01000,0x8f000);
+         mdpMap=memory?memory->map(kIOMapAnywhere|kIOMapInhibitCache):nullptr;
+@@ -1233,7 +1233,7 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
+             if(addedLatch)loop->removeEventSource(latchTimer);
+             if(addedFence)loop->removeEventSource(fenceTimer);
+             OSSafeReleaseNULL(mdpMap);OSSafeReleaseNULL(latchTimer);OSSafeReleaseNULL(fenceTimer);
+-            publishOneLayer();removeProperty("IOMFBDisableFlip");return;
++            publishOneLayer();return;
+         }
+         mdp=reinterpret_cast<volatile uint32_t *>(mdpMap->getVirtualAddress());
+         const NativeDpuBackendOps *ops=__atomic_load_n(&gDpuBackendOps,__ATOMIC_ACQUIRE);
+@@ -1260,7 +1260,7 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
+             loop->removeEventSource(fenceTimer);
+             OSSafeReleaseNULL(mdpMap);OSSafeReleaseNULL(latchTimer);OSSafeReleaseNULL(fenceTimer);
+             mdp=nullptr;
+-            publishOneLayer();removeProperty("IOMFBDisableFlip");return;
++            publishOneLayer();return;
+         }
+         directPagesCap=pagesCap;
+         if(wantMulti) {
+@@ -1284,10 +1284,10 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
+             } else {
+                 if(lock)IOSimpleLockFree(lock);
+                 if(state)IOFree(state,sizeof(MultiLayerState));
+-                publishOneLayer();removeProperty("IOMFBDisableFlip");
++                publishOneLayer();
+             }
+         } else {
+-            publishOneLayer();removeProperty("IOMFBDisableFlip");
++            publishOneLayer();
+         }
+         unsigned sfMode=1;PE_parse_boot_argn("gop-surface-fence",&sfMode,sizeof(sfMode));
+         gopSurfaceFence=(sfMode!=0);
+@@ -3840,10 +3840,16 @@ public:
+                !putNumber(source,"MaxSrcRectWidth",8192) || !putNumber(source,"MaxSrcRectTotal",0) ||
+                !putNumber(source,"IOMFBMaxCompressedSizeInBytes",0))break;
+             if(!putNumber(scaling,"RGBLayer_MinScaleFraction",4) || !putNumber(scaling,"RGBLayer_MaxScale",4))break;
++            // This framebuffer has no hardware rotation or flip: advertise that truthfully so WindowServer
++            // rotates the compositor's full-frame output in software and keeps the native panel timing.
++            // Without these, SLSSetDisplayRotation switches the display to an unsupported rotated mode,
++            // swap validation rejects the new dimensions and the panel falls back to the boot framebuffer.
+             done=setProperty("DisplayAttributes",attributes) && setProperty("Transport",transport) && setProperty("ColorElements",colors) &&
+                  setProperty("TimingElements",timings) && setProperty("PreferredTimingElements",timings) &&
+                  setDigitalOutMode(kDisplayColorID,kDisplayTimingID)==kIOReturnSuccess &&
+-                 setProperty("IOMFBMaxSrcPixels",source) && setProperty("IOMFBScalingLimits",scaling);
++                 setProperty("IOMFBMaxSrcPixels",source) && setProperty("IOMFBScalingLimits",scaling) &&
++                 setProperty("IOMFBSupportsRotation",kOSBooleanFalse) && setProperty("SupportsRotation",kOSBooleanFalse) &&
++                 setProperty("IOMFBDisableFlip",kOSBooleanTrue);
+         } while(false);
+         OSSafeReleaseNULL(attributes);OSSafeReleaseNULL(product);OSSafeReleaseNULL(chromaticity);OSSafeReleaseNULL(white);
+         OSSafeReleaseNULL(transport);OSSafeReleaseNULL(source);OSSafeReleaseNULL(scaling);OSSafeReleaseNULL(colors);

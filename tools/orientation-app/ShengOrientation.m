@@ -72,6 +72,7 @@ static int SetBuiltinDisplayRotationDeg(int targetDeg)
 @property(nonatomic, strong) NSTextField *displayLabel;
 @property(nonatomic, strong) NSTextField *hintLabel;
 @property(nonatomic, strong) NSButton *autoRotateCheckbox;
+@property(nonatomic, strong) NSPopUpButton *offsetPopup;
 @property(nonatomic, strong) NSTimer *timer;
 @property(nonatomic) BOOL hasData;
 @property(nonatomic) BOOL autoRotate;
@@ -79,6 +80,7 @@ static int SetBuiltinDisplayRotationDeg(int targetDeg)
 @property(nonatomic) int lastSeq;
 @property(nonatomic) int lastRequestedDeg;
 @property(nonatomic) NSTimeInterval lastRotateRequest;
+@property(nonatomic) int rotationOffsetDeg;
 @end
 
 @implementation AppDelegate
@@ -102,6 +104,9 @@ static int SetBuiltinDisplayRotationDeg(int targetDeg)
     (void)notification;
     self.autoRotate = YES;
     self.lastRequestedDeg = -1;
+    NSInteger savedOffset = [[NSUserDefaults standardUserDefaults] integerForKey:@"ShengOrientOffsetDeg"];
+    if (savedOffset < 0 || savedOffset >= 360 || (savedOffset % 90) != 0) savedOffset = 0;
+    self.rotationOffsetDeg = (int)savedOffset;
     self.window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 500, 460)
                                               styleMask:(NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
                                                          NSWindowStyleMaskMiniaturizable)
@@ -144,7 +149,21 @@ static int SetBuiltinDisplayRotationDeg(int targetDeg)
                                        color:NSColor.secondaryLabelColor];
     [content addSubview:self.displayLabel];
 
-    self.hintLabel = [self labelWithFrame:NSMakeRect(20, 34, 460, 112)
+    NSTextField *offsetLabel = [self labelWithFrame:NSMakeRect(130, 126, 150, 24)
+                                              font:[NSFont systemFontOfSize:12]
+                                             color:NSColor.secondaryLabelColor];
+    offsetLabel.alignment = NSTextAlignmentRight;
+    offsetLabel.stringValue = @"方向校正偏移";
+    [content addSubview:offsetLabel];
+
+    self.offsetPopup = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(292, 122, 90, 28) pullsDown:NO];
+    [self.offsetPopup addItemsWithTitles:@[@"0°", @"90°", @"180°", @"270°"]];
+    [self.offsetPopup selectItemAtIndex:self.rotationOffsetDeg / 90];
+    self.offsetPopup.target = self;
+    self.offsetPopup.action = @selector(offsetChanged:);
+    [content addSubview:self.offsetPopup];
+
+    self.hintLabel = [self labelWithFrame:NSMakeRect(20, 24, 460, 90)
                                      font:[NSFont systemFontOfSize:12]
                                     color:NSColor.secondaryLabelColor];
     self.hintLabel.maximumNumberOfLines = 5;
@@ -166,6 +185,14 @@ static int SetBuiltinDisplayRotationDeg(int targetDeg)
 - (void)autoRotateChanged:(NSButton *)sender
 {
     self.autoRotate = sender.state == NSControlStateValueOn;
+    self.lastRequestedDeg = -1;
+    [self update];
+}
+
+- (void)offsetChanged:(NSPopUpButton *)sender
+{
+    self.rotationOffsetDeg = (int)sender.indexOfSelectedItem * 90;
+    [[NSUserDefaults standardUserDefaults] setInteger:self.rotationOffsetDeg forKey:@"ShengOrientOffsetDeg"];
     self.lastRequestedDeg = -1;
     [self update];
 }
@@ -225,7 +252,7 @@ static int SetBuiltinDisplayRotationDeg(int targetDeg)
     self.rawLabel.stringValue = [NSString stringWithFormat:@"ShengOrient = %d   ShengOrientSeq = %d",
                                                            orient, hasSeq ? seq : -1];
     if (self.autoRotate) {
-        [self syncAutoRotationTo:orient * 90];
+        [self syncAutoRotationTo:(orient * 90 + self.rotationOffsetDeg) % 360];
     } else {
         self.displayLabel.stringValue = [NSString stringWithFormat:@"内屏旋转：%d°（自动旋屏已关闭）",
                                                                    CurrentDisplayRotationDeg()];
@@ -234,7 +261,7 @@ static int SetBuiltinDisplayRotationDeg(int targetDeg)
         self.hasData = YES;
         self.lastOrient = orient;
         self.lastSeq = seq;
-        self.hintLabel.stringValue = @"读取自 IODeviceTree:/chosen\n0=竖屏  1=横屏(90°)  2=倒置(180°)  3=横屏(270°)\n自动旋屏仅调整内屏，外接触控/外接屏暂不跟随。";
+        self.hintLabel.stringValue = @"读取自 IODeviceTree:/chosen\n0=竖屏  1=横屏(90°)  2=倒置(180°)  3=横屏(270°)\n自动旋屏仅调整内屏，外接屏暂不跟随；姿态不对时可用上方偏移校正。";
     }
 }
 

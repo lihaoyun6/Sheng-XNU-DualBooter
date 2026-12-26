@@ -2,7 +2,7 @@
 
 - 日期：2026-12-25（2026-12-27 更新实现进展）
 - 设备：Xiaomi Pad 6S Pro（`sheng` / SM8550），macOS 27.3（26C5035r）
-- 状态：**内核方向基础设施、方向读取/旋屏代理 app 已实现并部署；触控依赖 WindowServer 原生旋转（待实触确认），锁屏/外接屏/常驻 daemon 等尚未实现**
+- 状态：**内核方向基础设施、方向读取/旋屏代理 app、GopFramebuffer 软件旋转能力声明已实现；等待用户重编刷入新 boot 后复测显示/触控；锁屏/外接屏/常驻 daemon 等尚未实现**
 - 参考项目：[GuangYiDing/OPPO-Pad-Mini-macOS-Release](https://github.com/GuangYiDing/OPPO-Pad-Mini-macOS-Release)
 
 ## 1. 结论
@@ -52,6 +52,20 @@ ADSP SSC (SNS_CLIENT_SVC) -> 内核订阅 accel/device_orient
   - app 启动后按 `ShengOrient=3` 自动旋到 270°，手动改回 0° 后 2 秒内自动重新同步。
 - 触控配对检查：`NativeHidInput` 的 `displayUUID`、`kUSBContainerID` 与内屏 `IOMFBUUID` 一致（`0EE807E9-2A7F-5F83-83ED-041BA0984A6F`）；当前未在 kernel 内做额外坐标变换，按 WindowServer 原生旋转方式工作，待实触确认。
 - 构建：`python3 tools/build_orientation_app.py`，产物已部署到平板 `/Users/unixnu/Desktop/Sheng Orientation.app`；测试后已退出 app 并将显示恢复 0°。
+
+## 1.3 2026-12-27 真机旋屏问题与修复（待重编内核验证）
+
+首次上机测试发现：`SLSSetDisplayRotation` 虽返回成功，但非 0° 旋转后显示变成开机 logo/进度条并闪烁。原因与修复：
+
+- 当前 `NativeLegacyDisplay` 没有硬件旋转/翻转引擎，但此前未向 WindowServer 声明这一点，也未保留 `IOMFBDisableFlip=true`。
+- WindowServer 因此尝试硬件旋转路径，旋转后提交的尺寸/变换请求被 `NativeLegacyDisplay` 的 swap 校验拒绝，面板回退显示启动帧缓冲（boot logo + 进度条）。
+- 修复：在主仓库新增 `patches/fix-display-rotation/gopframebuffer-macos-rotation.patch` 与 `tools/apply_fix_display_rotation_patches.py`，并在 `patch_unixnu_sheng.py` 中自动应用到 `UniXNU/drivers/GopFramebuffer/NativeLegacyDisplay.cpp`：
+  - 发布 `IOMFBSupportsRotation = false`、`SupportsRotation = false`、`IOMFBDisableFlip = true`；
+  - 不再在单层/回退路径移除 `IOMFBDisableFlip`；
+  - 让 WindowServer 在合成器里软件旋转，保持原生 3048x2032 全帧扫描输出。
+- 测试 app 新增“方向校正偏移 0/90/180/270°”下拉框（写入 `NSUserDefaults`），用于新内核生效后校准 sheng 横屏原生面板与姿态码的 90° 偏移；当前默认仍为 0°，待实机确认后固化。
+- 触控旋转仍计划依赖 WindowServer 依据配对 `displayUUID` 原生旋转；需新内核+app 复测四向触摸。
+- 注意：现有已刷入的旧 boot 不包含该 GopFramebuffer 补丁，需重新运行 `/Users/apple/Desktop/编译双启动镜像.command` 编译并刷入新 boot 后再测试旋屏。
 
 ## 2. OPPO 项目的实现方式（参考）
 
