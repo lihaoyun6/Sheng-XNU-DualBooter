@@ -227,8 +227,8 @@ def apply_patch(device_dir: Path, partition_gib: int, data_gib: int | None = Non
     if orientation_sns_patches.main([str(device_dir)]) != 0:
         raise PatchError("failed to apply fix-orientation-sns patches")
 
-    # Apply the GopFramebuffer runtime rotation capability patch to UniXNU.
-    if display_rotation_patches.main([str(unixnu_dir)]) != 0:
+    # Apply the GopFramebuffer runtime rotation capability and display fixup patches.
+    if display_rotation_patches.main([str(device_dir), "--unixnu", str(unixnu_dir)]) != 0:
         raise PatchError("failed to apply fix-display-rotation patches")
 
     # Apply the split Speaker/Microphone audio HAL patch to the device package.

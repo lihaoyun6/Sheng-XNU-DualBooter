@@ -64,8 +64,12 @@ ADSP SSC (SNS_CLIENT_SVC) -> 内核订阅 accel/device_orient
   - 不再在单层/回退路径移除 `IOMFBDisableFlip`；
   - 让 WindowServer 在合成器里软件旋转，保持原生 3048x2032 全帧扫描输出。
 - 测试 app 新增“方向校正偏移 0/90/180/270°”下拉框（写入 `NSUserDefaults`），用于新内核生效后校准 sheng 横屏原生面板与姿态码的 90° 偏移；当前默认仍为 0°，待实机确认后固化。
+- 仅加能力属性后真机仍失败：旋转后 direct scanout 停止，帧落到 copy/boot 路径，画面黑屏并闪启动 logo。进一步对照 OPPO 发现还缺：
+  - `QuartzCore IOMFBDisplay::use_assembly_surface()` fixup：`dyld_shared_cache_arm64e.03,5de5d24,09030037,18000014`，强制旋转/缩放时由 GPU assembly 生成与物理输出 1:1 的整帧表面供 direct scanout；
+  - `IOMFBNumLayers` 增加 `FullFrameRequired = 1`，要求全帧单层提交。
+- 以上两项已加入 `tools/apply_fix_display_rotation_patches.py`：同时应用 GopFramebuffer 补丁并把 fixup 注入 macOS `board.toml` 的 `text_fixups`。
 - 触控旋转仍计划依赖 WindowServer 依据配对 `displayUUID` 原生旋转；需新内核+app 复测四向触摸。
-- 注意：现有已刷入的旧 boot 不包含该 GopFramebuffer 补丁，需重新运行 `/Users/apple/Desktop/编译双启动镜像.command` 编译并刷入新 boot 后再测试旋屏。
+- 注意：现有已刷入的 boot 不包含最新 fixup（`5de5d24`）与 `FullFrameRequired`，需重新运行 `/Users/apple/Desktop/编译双启动镜像.command` 编译并刷入新 boot 后再测试旋屏。
 
 ## 2. OPPO 项目的实现方式（参考）
 

@@ -181,7 +181,9 @@ class PatchUnixnuShengTests(unittest.TestCase):
             self._camera_color_patch_main.assert_called_once_with([str(device.resolve())])
             self._audio_hal_patch_main.assert_called_once_with([str(device.resolve())])
             self._orientation_patch_main.assert_called_once_with([str(device.resolve())])
-            self._display_rotation_patch_main.assert_called_once_with([str((Path(tmp) / "UniXNU").resolve())])
+            self._display_rotation_patch_main.assert_called_once_with(
+                [str(device.resolve()), "--unixnu", str((Path(tmp) / "UniXNU").resolve())]
+            )
             self._watchdog_patch_main.assert_called_once_with([str(device.resolve())])
             self._storage_patch_main.assert_called_once_with(
                 [str(device.resolve()), "--unixnu", str((Path(tmp) / "UniXNU").resolve())]
@@ -205,7 +207,9 @@ class PatchUnixnuShengTests(unittest.TestCase):
                 [str(device.resolve()), "--unixnu", str(custom.resolve())]
             )
             self._powerlog_patch_main.assert_called_once_with([str(custom.resolve())])
-            self._display_rotation_patch_main.assert_called_once_with([str(custom.resolve())])
+            self._display_rotation_patch_main.assert_called_once_with(
+                [str(device.resolve()), "--unixnu", str(custom.resolve())]
+            )
 
     def test_rejects_missing_or_duplicate_root_layout_line(self) -> None:
         with self.assertRaises(patch.PatchError):
@@ -1014,15 +1018,27 @@ diff --git a/src/QcomCamIsp.c b/src/QcomCamIsp.c
             'setProperty("IOMFBSupportsRotation",kOSBooleanFalse)',
             'setProperty("SupportsRotation",kOSBooleanFalse)',
             'setProperty("IOMFBDisableFlip",kOSBooleanTrue)',
+            'setObject("FullFrameRequired",full)',
             '-            publishOneLayer();removeProperty("IOMFBDisableFlip");return;',
             '+            publishOneLayer();return;',
         ):
             self.assertIn(marker, text)
         self.assertIn(Path("NativeLegacyDisplay.cpp"), display_rotation_patches.DRIVER_FILES)
         self.assertIn(
-            "display_rotation_patches.main([str(unixnu_dir)])",
+            'display_rotation_patches.main([str(device_dir), "--unixnu", str(unixnu_dir)])',
             (ROOT / "tools/patch_unixnu_sheng.py").read_text(),
         )
+        board = """\
+["os_overrides"."macos-27.3-26C5035r"."payload"]
+"text_fixups" = [
+  "dyld_shared_cache_arm64e.03,5de1134,08060037,1f2003d5",
+  "appstoreagent,6d3388,412a009021801f91,c12a009021803391",
+]
+"""
+        patched_board = display_rotation_patches.patch_board_text(board)
+        self.assertIn(display_rotation_patches.ROTATION_FIXUP, patched_board)
+        self.assertEqual(display_rotation_patches.patch_board_text(patched_board), patched_board)
+        self.assertEqual(display_rotation_patches.patch_board_text(BOARD_TOML), BOARD_TOML)
 
         with tempfile.TemporaryDirectory() as tmp:
             repo = Path(tmp) / "repo"

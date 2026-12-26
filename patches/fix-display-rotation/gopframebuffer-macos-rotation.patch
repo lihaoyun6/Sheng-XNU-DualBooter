@@ -1,5 +1,5 @@
 diff --git a/NativeLegacyDisplay.cpp b/NativeLegacyDisplay.cpp
-index a43cdb4..01e931a 100644
+index a43cdb4..fb2e18c 100644
 --- a/NativeLegacyDisplay.cpp
 +++ b/NativeLegacyDisplay.cpp
 @@ -1219,7 +1219,7 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
@@ -42,7 +42,22 @@ index a43cdb4..01e931a 100644
          }
          unsigned sfMode=1;PE_parse_boot_argn("gop-surface-fence",&sfMode,sizeof(sfMode));
          gopSurfaceFence=(sfMode!=0);
-@@ -3840,10 +3840,16 @@ public:
+@@ -2540,10 +2540,11 @@ public:
+     // scaler, which does not exist here (backboardd aborts: "Failed to create IOSurfaceAccelerator"). This display scans out one layer
+     // unless a verified multi-layer DPU backend activates (publishMultiLayerProperties).
+     void publishOneLayer() {
+-        OSDictionary *layers=OSDictionary::withCapacity(1);
++        OSDictionary *layers=OSDictionary::withCapacity(2);
+         OSNumber *count=OSNumber::withNumber(1ULL,32);
+-        if(layers && count && layers->setObject("MaxNumLayers",count))setProperty("IOMFBNumLayers",layers);
+-        OSSafeReleaseNULL(count);OSSafeReleaseNULL(layers);
++        OSNumber *full=OSNumber::withNumber(1ULL,32);
++        if(layers && count && full && layers->setObject("MaxNumLayers",count) && layers->setObject("FullFrameRequired",full))setProperty("IOMFBNumLayers",layers);
++        OSSafeReleaseNULL(full);OSSafeReleaseNULL(count);OSSafeReleaseNULL(layers);
+ #if defined(NATIVE_LEGACY_MACOS) && NATIVE_LEGACY_MACOS
+         removeProperty("CursorPlane");
+ #endif
+@@ -3840,10 +3841,16 @@ public:
                 !putNumber(source,"MaxSrcRectWidth",8192) || !putNumber(source,"MaxSrcRectTotal",0) ||
                 !putNumber(source,"IOMFBMaxCompressedSizeInBytes",0))break;
              if(!putNumber(scaling,"RGBLayer_MinScaleFraction",4) || !putNumber(scaling,"RGBLayer_MaxScale",4))break;
