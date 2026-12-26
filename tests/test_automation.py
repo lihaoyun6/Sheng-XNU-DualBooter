@@ -747,6 +747,7 @@ diff --git a/src/nw_mainline.c b/src/nw_mainline.c
             "def powerlog_after_unlock_job():",
             "org.unixnu.powerlog-after-unlock",
             "CurrentPowerlog.PLSQL",
+            '/bin/kill "$pid"',
             "(jobs / 'org.unixnu.powerlog-after-unlock.plist').write_bytes(",
         ):
             self.assertIn(marker, text)

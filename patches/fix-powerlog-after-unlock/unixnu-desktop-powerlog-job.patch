@@ -27,7 +27,7 @@ index af5c85c..6975a85 100644
 +        '/usr/bin/grep -q "CurrentPowerlog.PLSQL"; then\n'
 +        '        exit 0\n'
 +        '    fi\n'
-+        '    [ -n "$pid" ] && /usr/bin/killall -x PerfPowerServices\n'
++        '    [ -n "$pid" ] && /bin/kill "$pid"\n'
 +        '    /bin/sleep 5\n'
 +        'done\n'
 +        'exit 0'
