@@ -1,5 +1,5 @@
 diff --git a/profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-owner-volume-group.patch b/profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-owner-volume-group.patch
-index 0894bea..78db374 100644
+index 0894bea..0b5b354 100644
 --- a/profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-owner-volume-group.patch
 +++ b/profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-owner-volume-group.patch
 @@ -1,31 +1,17 @@
@@ -602,7 +602,7 @@ index 0894bea..78db374 100644
   			/* filesystem is small enough to be reported honestly */
   			sfs.f_bsize = (user32_long_t)sfsp->f_bsize;
   			sfs.f_iosize = (user32_long_t)sfsp->f_iosize;
-@@ -448,29 +860,341 @@ index 79947ec..739c08d 100644
+@@ -448,29 +860,412 @@ index 79947ec..739c08d 100644
   		}
   		sfs.f_files = (user32_long_t)sfsp->f_files;
   		sfs.f_ffree = (user32_long_t)sfsp->f_ffree;
@@ -632,13 +632,15 @@ index 0894bea..78db374 100644
 + #if !XNU_TARGET_OS_OSX
 + 	if (vp->v_mount != NULL && (vp->v_mount->mnt_flag & MNT_UNION) &&
 +diff --git a/iokit/Kernel/IOUserClient.cpp b/iokit/Kernel/IOUserClient.cpp
-+index 0d9c70a..566e751 100644
 +--- a/iokit/Kernel/IOUserClient.cpp
 ++++ b/iokit/Kernel/IOUserClient.cpp
-+@@ -3648,6 +3648,248 @@ is_io_registry_entry_get_registry_entry_id(
-+ }
++@@ -3645,15 +3645,297 @@
++ 	*entry_id = entry->getRegistryEntryID();
 + 
-+ 
++ 	return kIOReturnSuccess;
+++}
+++
+++
 ++#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
 ++extern "C" bool native_union_get_paired_bsd_names(char *sys_buf, size_t sys_len,
 ++    char *data_buf, size_t data_len);
@@ -728,8 +730,8 @@ index 0894bea..78db374 100644
 ++	}
 ++	vgObj->release();
 ++	return nonzero;
-++}
-++
++ }
++ 
 ++static OSObject *
 ++native_rosv_copy_volgroup_uuid(const char *data_bsd)
 ++{
@@ -744,8 +746,8 @@ index 0894bea..78db374 100644
 ++	data_entry->release();
 ++	return vgObj;
 ++}
-++
-++static OSObject *
++ 
++ static OSObject *
 ++native_rosv_copy_property(IORegistryEntry *entry, const char *name)
 ++{
 ++	if (!entry || !name || (name[0] != 'R' && name[0] != 'V')) {
@@ -795,6 +797,39 @@ index 0894bea..78db374 100644
 ++		return arr;
 ++	}
 ++	return native_rosv_copy_volgroup_uuid(data_bsd);
+++}
+++
+++static bool
+++native_rosv_needs_properties(IORegistryEntry *entry)
+++{
+++	if (!entry || !entry->metaCast("AppleAPFSVolume") ||
+++	    native_rosv_volgroup_excluded_proc()) {
+++		return false;
+++	}
+++	char sys_bsd[32], data_bsd[32];
+++	if (!native_union_get_paired_bsd_names(sys_bsd, sizeof(sys_bsd),
+++	    data_bsd, sizeof(data_bsd))) {
+++		return false;
+++	}
+++	return native_rosv_entry_matches_bsd(entry, sys_bsd) &&
+++	       !native_rosv_real_volgroup_uuid(entry);
+++}
+++
+++static void
+++native_rosv_override_properties(IORegistryEntry *entry, OSDictionary *dict)
+++{
+++	static const char * const names[] = { "RoleValue", "Role", "VolGroupUUID" };
+++	if (!entry || !dict || !native_rosv_needs_properties(entry)) {
+++		return;
+++	}
+++	for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
+++		OSObject *value = native_rosv_copy_property(entry, names[i]);
+++		if (!value) {
+++			continue;
+++		}
+++		(void)dict->setObject(names[i], value);
+++		value->release();
+++	}
 ++}
 ++
 ++static OSIterator *
@@ -881,24 +916,23 @@ index 0894bea..78db374 100644
 ++}
 ++#endif /* defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX */
 ++
-+ static OSObject *
+++static OSObject *
 + IOCopyPropertyCompatible(IORegistryEntry * regEntry, const char * name)
 + {
-+@@ -3655,6 +3897,13 @@ IOCopyPropertyCompatible(IORegistryEntry * regEntry, const char * name)
++ 	OSObject     * obj;
 + 	OSObject     * compatProperties;
 + 	OSDictionary * props;
-+ 
+++
 ++#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
 ++	obj = native_rosv_copy_property(regEntry, name);
 ++	if (obj) {
 ++		return obj;
 ++	}
 ++#endif
-++
++ 
 + 	obj = regEntry->copyProperty(name);
 + 	if (obj) {
-+ 		return obj;
-+@@ -3820,6 +4069,10 @@ is_io_registry_entry_get_property_recursively(
++@@ -3820,6 +4102,10 @@
 + 	}
 + #endif
 + 
@@ -909,7 +943,44 @@ index 0894bea..78db374 100644
 + 	obj = entry->copyProperty( property_name,
 + 	    IORegistryEntry::getPlane( plane ), options );
 + 	if (!obj) {
-+@@ -4228,8 +4481,15 @@ is_io_registry_entry_get_child_iterator(
++@@ -3940,14 +4226,34 @@
++ 			dict->removeObject(gIOUserServicePropertiesKey);
++ 			dict->removeObject(gIOCompatibilityPropertiesKey);
++ 			dict->merge(OSDynamicCast(OSDictionary, compatProperties));
+++#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
+++			native_rosv_override_properties(entry, dict);
+++#endif
++ 			if (!dict->serialize(s)) {
++ 				err = kIOReturnUnsupported;
++ 			}
++ 			dict->release();
++ 		}
++ 		compatProperties->release();
++-	} else if (!entry->serializeProperties(s)) {
++-		err = kIOReturnUnsupported;
+++	} else {
+++#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
+++		bool synthetic = native_rosv_needs_properties(entry);
+++		if (synthetic) {
+++			OSDictionary * dict = entry->dictionaryWithProperties();
+++			if (!dict) {
+++				err = kIOReturnNoMemory;
+++			} else {
+++				native_rosv_override_properties(entry, dict);
+++				if (!dict->serialize(s)) {
+++					err = kIOReturnUnsupported;
+++				}
+++				dict->release();
+++			}
+++		} else
+++#endif
+++		if (!entry->serializeProperties(s)) {
+++			err = kIOReturnUnsupported;
+++		}
++ 	}
++ 
++ 	if (kIOReturnSuccess == err) {
++@@ -4228,8 +4534,15 @@
 + {
 + 	CHECK( IORegistryEntry, registry_entry, entry );
 + 
@@ -958,7 +1029,7 @@ index 0894bea..78db374 100644
  + */
  +static IOService *
  +native_copy_apfs_volume(const char *mntfrom)
-@@ -503,30 +1227,7 @@ index 2b49e3c..2ee3c7a 100644
+@@ -503,30 +1298,7 @@ index 2b49e3c..2ee3c7a 100644
  +	return found;
  +}
  +
@@ -989,7 +1060,7 @@ index 0894bea..78db374 100644
  +
  +extern "C" void
  +native_owner_macos_data_device_internal(const char *data_mntfrom)
-@@ -567,54 +1268,4 @@ index 2b49e3c..2ee3c7a 100644
+@@ -567,54 +1339,4 @@ index 2b49e3c..2ee3c7a 100644
  +	}
  +	vol->release();
  +}
