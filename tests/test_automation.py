@@ -17,6 +17,7 @@ import apply_fix_battery_stats_patches as battery_patches  # noqa: E402
 import apply_fix_lock_state_patches as lock_patches  # noqa: E402
 import apply_fix_storage_group_patches as storage_patches  # noqa: E402
 import apply_fix_next_boot_patches as next_boot_patches  # noqa: E402
+import apply_fix_location_patches as location_patches  # noqa: E402
 import patch_unixnu_sheng as patch  # noqa: E402
 
 # Representative of the latest UniXNU-sheng board.toml layout: the top-level
@@ -79,6 +80,9 @@ class PatchUnixnuShengTests(unittest.TestCase):
         next_boot_patcher = mock.patch.object(next_boot_patches, "main", return_value=0)
         self._next_boot_patch_main = next_boot_patcher.start()
         self.addCleanup(next_boot_patcher.stop)
+        location_patcher = mock.patch.object(location_patches, "main", return_value=0)
+        self._location_patch_main = location_patcher.start()
+        self.addCleanup(location_patcher.stop)
         lock_device_patcher = mock.patch.object(lock_patches, "apply_device_patch", return_value="applied")
         self._lock_device_patch = lock_device_patcher.start()
         self.addCleanup(lock_device_patcher.stop)
@@ -149,6 +153,7 @@ class PatchUnixnuShengTests(unittest.TestCase):
                 [str(device.resolve()), "--unixnu", str((Path(tmp) / "UniXNU").resolve())]
             )
             self._next_boot_patch_main.assert_called_once_with([str(device.resolve())])
+            self._location_patch_main.assert_called_once_with([str(device.resolve())])
             self._lock_device_patch.assert_called_once_with(device.resolve())
 
     def test_apply_patch_accepts_custom_unixnu_dir(self) -> None:
@@ -616,6 +621,120 @@ diff --git a/package/BootReset.c b/package/BootReset.c
             self.assertEqual((repo / "package/BootReset.c").read_text(), "line1\nline2-patched\n")
             with self.assertRaises(next_boot_patches.PatchError):
                 next_boot_patches.apply_patch(repo, mini, (Path("package/Missing.c"),))
+
+    def test_location_scan_cache_patches_wired_and_apply_idempotently(self) -> None:
+        device_patch = ROOT / "patches/fix-location/unixnu-sheng-wifi-location.patch"
+        driver_patch = ROOT / "patches/fix-location/ath12kwifi-scan-cache.patch"
+        for path in (device_patch, driver_patch):
+            self.assertTrue(path.is_file(), path)
+        device = device_patch.read_text()
+        for marker in (
+            "diff --git a/package/WifiNet.cpp b/package/WifiNet.cpp",
+            "kEvScanCacheUpdated = 15",
+            "APPLE80211_M_SCAN_CACHE_UPDATED",
+            "void on_scan_done(int success)",
+            "sheng_wifi_air_mark(&gAir, gScanPending.mhz, gScanPending.count, now)",
+            "gScanPending.wildcard = !ssid || !ssidLength",
+            "void on_scan_cache_updated()",
+            "if (gPower && gScanPending.success) post_event(kEvScanCacheUpdated, nullptr, 0);",
+            "on_scan_cache_updated };",
+            "diff --git a/scripts/check-wifi-association.py b/scripts/check-wifi-association.py",
+            "gScanPending;",
+        ):
+            self.assertIn(marker, device)
+        driver = driver_patch.read_text()
+        for marker in (
+            "diff --git a/include/nw_abi.h b/include/nw_abi.h",
+            "void (*scan_done)(int success);",
+            "void (*scan_cache_updated)(void);",
+            "diff --git a/src/nw_cfg80211_control.c b/src/nw_cfg80211_control.c",
+            "nw_cfg80211_scan_cache_updated",
+            "time_after_eq(entry->ts, scan_cache_mark)",
+            "nw_cfg80211_scan_cache_discard",
+            "diff --git a/src/nw_mainline.c b/src/nw_mainline.c",
+            "nw_events.scan_done(success ? 1 : 0)",
+            "if (cache_updated && nw_events.scan_cache_updated) nw_events.scan_cache_updated();",
+            "nw_events.scan_done(0)",
+            "diff --git a/tests/mainline_runtime_test.c b/tests/mainline_runtime_test.c",
+        ):
+            self.assertIn(marker, driver)
+        self.assertIn(Path("package/WifiNet.cpp"), location_patches.DEVICE_FILES)
+        self.assertIn(Path("scripts/check-wifi-association.py"), location_patches.DEVICE_FILES)
+        self.assertIn(Path("src/nw_mainline.c"), location_patches.DRIVER_FILES)
+        self.assertIn(Path("src/nw_cfg80211_control.c"), location_patches.DRIVER_FILES)
+        self.assertIn(Path("include/nw_abi.h"), location_patches.DRIVER_FILES)
+        self.assertIn(
+            "location_patches.main([str(device_dir)])",
+            (ROOT / "tools/patch_unixnu_sheng.py").read_text(),
+        )
+
+        def init_repo(directory: Path, files: dict[str, str]) -> None:
+            directory.mkdir(parents=True, exist_ok=True)
+            for rel, content in files.items():
+                target = directory / rel
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(content)
+            subprocess.run(["git", "-C", str(directory), "init", "-q"], check=True)
+            subprocess.run(["git", "-C", str(directory), "add", "-A"], check=True)
+            subprocess.run(
+                ["git", "-C", str(directory), "-c", "user.name=test", "-c", "user.email=test@example.com",
+                 "commit", "-qm", "init"],
+                check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "device"
+            init_repo(repo, {"package/WifiNet.cpp": "line1\nline2\n"})
+            mini = root / "mini.patch"
+            mini.write_text(
+                """\
+diff --git a/package/WifiNet.cpp b/package/WifiNet.cpp
+--- a/package/WifiNet.cpp
++++ b/package/WifiNet.cpp
+@@ -1,2 +1,2 @@
+ line1
+-line2
++line2-patched
+"""
+            )
+            self.assertEqual(
+                location_patches.apply_patch(repo, mini, (Path("package/WifiNet.cpp"),)),
+                "applied",
+            )
+            self.assertEqual(
+                location_patches.apply_patch(repo, mini, (Path("package/WifiNet.cpp"),)),
+                "already applied",
+            )
+            self.assertEqual((repo / "package/WifiNet.cpp").read_text(), "line1\nline2-patched\n")
+            with self.assertRaises(location_patches.PatchError):
+                location_patches.apply_patch(repo, mini, (Path("package/Missing.cpp"),))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "ath12kwifi"
+            init_repo(repo, {"src/nw_mainline.c": "line1\nline2\n"})
+            mini = root / "mini-driver.patch"
+            mini.write_text(
+                """\
+diff --git a/src/nw_mainline.c b/src/nw_mainline.c
+--- a/src/nw_mainline.c
++++ b/src/nw_mainline.c
+@@ -1,2 +1,2 @@
+ line1
+-line2
++line2-patched
+"""
+            )
+            self.assertEqual(
+                location_patches.apply_patch(repo, mini, (Path("src/nw_mainline.c"),)),
+                "applied",
+            )
+            self.assertEqual(
+                location_patches.apply_patch(repo, mini, (Path("src/nw_mainline.c"),)),
+                "already applied",
+            )
+            self.assertEqual((repo / "src/nw_mainline.c").read_text(), "line1\nline2-patched\n")
 
     def test_vroot_table_hash_matches_manifest_format(self) -> None:
         sys.path.insert(0, str(ROOT / "tools"))
