@@ -187,6 +187,41 @@ OPPO Pad Mini 使用 ADSP SSC 6 轴 IMU（`icm456xx`），整体分三层：
 - 验证四向（0/90/180/270）触摸位置正确。
 - 可选：音量键方向随旋转交换（参考 OPPO `dynamicVolumeKeys`）。
 
+#### 音量键随旋屏方向适配分析（仅分析，尚未实现）
+
+目标行为：例如在标准横屏方向（摄像头在顶部）下，物理音量 `+` 执行音量 `-`，物理音量 `-` 执行音量 `+`；其他方向保持不变。
+
+当前音量键链路：
+
+- `package/ButtonProbe.cpp` 从 PMIC 读取电源键和音量键，输出 mask：
+  - `kReportPower = 1 << 1`
+  - `kReportVolumeUp = 1 << 2`
+  - `kReportVolumeDown = 1 << 3`
+- `buttonsThread()` 将 mask 交给 sink；`drivers/ShengHidInput/NativeHidInput.cpp` 的 `buttonsAction()` 写入 HID report 2。
+- `IOHIDEventDriver` 将 report 2 的对应位解释为 Consumer Volume Increment / Volume Decrement，驱动系统音量。
+- 平台睡眠唤醒检查（`ButtonProbe.cpp` 的 `sheng_buttons_sleep_check()`）只认电源键，音量键不参与唤醒；交换音量键不影响睡眠/唤醒。
+
+可在 `ButtonProbe.cpp` 把 mask 交给 sink 之前交换 `kReportVolumeUp` / `kReportVolumeDown` 两个 bit；电源键 bit 和其他报告不变。交换与 HID 描述符、音频 HAL、用户态音量控制无关。
+
+当前缺口：
+
+- 本仓库还没有运行期屏幕方向状态；`docs/orientation-auto-rotate-plan.md` 中的自动旋转仍处于规划阶段。
+- `LegacyDisplayProbe.cpp` 的 `/chosen/display-rotation` 只是启动时从 `PE_Video.v_rotate` 写入的静态值，而且当前路径要求 `!video.v_rotate`，基本恒为 0，不能随旋屏更新。
+- `NativeLegacyDisplay.cpp` 也没有运行期旋转接口；需要先确认 `SLSSetDisplayRotation` 在自定义 framebuffer 上是否生效。
+
+因此，现阶段单独改音量键只能做固定方向交换，不能自动随旋屏方向变化。可行方案：
+
+- 方案 A（推荐，与自动旋屏共用状态）：方向模块维护共享方向值（0..3）或发布 `ShengOrient` 属性；`ButtonProbe.cpp` 在 `buttonsThread()` 写 sink 前调用纯映射函数，仅在“标准横屏（摄像头在顶部）”对应的方向值交换两个音量 bit，其余三个方向原样返回。方向变化不需要唤醒按键线程，下一次按键状态变化读取最新值即可。
+- 方案 B（用户态旋转工具配合）：若旋转由用户态调用 `SLSSetDisplayRotation` 完成，可增加 root-only sysctl（如 `kern.unixnu_orient`，沿用 `BootDiagExport.c` 的 sysctl 方式），旋屏工具每次旋转后写入当前方向，`ButtonProbe.cpp` 读取该变量进行交换；不需要重启。
+- 方案 C（临时固定交换）：若当前只需要“标准横屏（摄像头在顶部）”固定交换，可用 boot 参数/固定配置直接交换；无法随旋屏自动切换。
+
+注意点：
+
+- 只交换 `kReportVolumeUp` / `kReportVolumeDown`，不要动 `kReportPower`；按键释放时 mask 回 0，交换后仍为 0。
+- 需校准“标准横屏（摄像头在顶部）”对应的方向编码（传感器轴向、显示旋转角、`device_orient` 编码不一定一致）。
+- 若按住音量键期间方向变化，可考虑在按下时锁存映射；简单实现可按当前方向实时映射。
+- 建议把方向与 mask 的映射做成纯函数/头文件并加宿主测试，覆盖四个方向、交换保持电源位不变。
+
 ### Phase 4：完整性与 Fallback
 
 - 睡眠/唤醒后恢复传感器订阅和当前方向。
