@@ -2,7 +2,7 @@
 
 - 日期：2026-12-26
 - 设备：Xiaomi Pad 6S Pro（`sheng` / SM8550），macOS 27.3（26C5035r）
-- 状态：**仅调研与规划，尚未修改源码或设备配置**
+- 状态：**阶段 1 只读核对完成（2026-12-27）；开始阶段 2/3 实现**
 - 目标参考：[iola1999/hackios-redmi-k90-annibale](https://github.com/iola1999/hackios-redmi-k90-annibale)
 
 ## 1. 结论
@@ -168,3 +168,29 @@ sheng 侧：
 - `out/local-work/UniXNU-sheng/firmware/fingerprint/manifest.json`
 
 K90 侧见第 2 节链接。
+
+
+## 8. 阶段 1：macOS 27.3 26C5035r 只读核对结果（2026-12-27）
+
+在 sheng（Mac17,11，macOS 27.3 26C5035r）真机与 26C5035r IPSW 提取的 dyld 共享缓存上核对：
+
+1. **组件齐全**：`/usr/libexec/biometrickitd` 存在；`BiometricKit.framework`、`BiometricSupport.framework`（具体二进制位于 dyld 共享缓存，磁盘上仅 `Resources/` 与 `_CodeSignature/`）、`LocalAuthentication.framework`、`/System/Library/PrivateFrameworks/AppleKeyStore.framework` 均存在。
+2. **`biometrickitd` 不再走 iOS 的插件加载路径**：macOS 27.3 的 `/usr/libexec/biometrickitd`（arm64e+arm64）内置 `BiometricKitXPCServerMesa`、`BiometricKitXPCServerMesaSwift` 与 `BiometricKitXPCServerVirt`，不包含 `/usr/lib/libBKDM%lu.dylib` 字符串，也不解析 `-module` 参数；唯一 `dlopen` 是 `_isInternalBuild() && MGGetBoolAnswer(<virtualization key>)` 时的 `/usr/local/lib/libBKDMVirt.dylib`。因此 K90 的 `-module 1` + `/usr/lib/libBKDM1.dylib` 注入方式不能直接套用。
+3. **基类与数据结构一致**：`BiometricSupport` 导出 `BiometricKitXPCServer`、`BiometricOperation`、`BiometricEnrollOperation`、`BiometricMatchOperation`、`BiometricPresenceDetectOperation`、`BiometricKitXPCExportedClientObject`、`BKCatacomb`、`CatacombComponent`、`UserProtectedConfig`、`SystemProtectedConfig`；`BiometricKit` 导出 `BiometricKitIdentity`、`BKDevice*`。方法/属性布局与 K90 的 23G90 参考基本一致，但有少量差异：
+   - `BiometricKitXPCServer` 在 macOS 27.3 没有 `currentAccountUserID` / `hasMultipleUserAccounts` 方法；基类通过 OpenDirectory 校验/解析用户（`isValidUser:`、`getUserUUIDForUID:userUUID:` 等），默认账号可直接使用本机 UID（sheng 为 501）。
+   - `performGetProtectedConfigCommand` 的签名是 `performGetProtectedConfigCommand:outSetCfg:outEffectiveCfg:`。
+   - `BiometricKitXPCServer` 的 `init` 会建立内部队列/对象并调用 `initAutoBugCapture`，未见强制 SEP 访问。
+   - `BiometricMatchOperation` 新增/确认属性 `forPreArm`、`useCase`、`noBioLockoutUserID`、`noBioLockoutAuthData`；`BiometricKitIdentity` 有 `flags`、`updateCount`、`matchCountContinuous`、`accessory`。
+4. **系统当前运行状态**：`com.apple.biometrickitd` 已由 launchd 启动（`/usr/libexec/biometrickitd --launchd`，由 IOMatch `AppleBiometricServices`/`AppleUSBNCMData` 事件和 MachServices `com.apple.biometrickitd` 拉起），但因系统缺少 `AppleBiometricServices` 且 MobileGestalt `HasMesa` 为假，不会提供 Touch ID 能力。
+5. **SIP 仍为 enabled**（`csrutil status: enabled`），不能依赖 `DYLD_INSERT_LIBRARIES` 注入系统 `biometrickitd`；owner addon 的可执行文件通过 owner trust cache 运行。
+6. **启动/信任机制**：`build-fingerprint-app.py` 构建的二进制会进入 owner addon 并由 `build-boot-runtime.py` 自动加入 owner trust cache；addon 的 `Library/LaunchDaemons/*.plist` 会被投放到 Data 卷 `/Library/LaunchDaemons`。`BootWatchdogPolicy` 支持通过 `disable-jobs=` 合并写入 `/private/var/db/com.apple.xpc.launchd/disabled.plist`。
+
+### 据此修订的阶段 2/3/4 落地方案
+
+- **不再尝试 `libBKDM1` 注入 Apple 的 `biometrickitd`**；改为构建独立的 sheng 守护进程 `sheng-biometricd`：
+  - 直接链接 `BiometricSupport.framework` 的 `BiometricKitXPCServer` 基类（用 `.tbd` 桩，运行时解析 dyld 共享缓存）；
+  - 参考 `bkdm1_mesa.m` 实现子类 `BiometricKitXPCServerSheng`，把 `annibale_fp` ioctl 替换为现有 `org.unixnu.fingerprint` 内核控制通道的 FPC1020 TA 操作（enroll/identify/sensor/DB）；
+  - 用新 LaunchDaemon 任务（`org.unixnu.sheng-touchid`）声明 MachServices `com.apple.biometrickitd`，并通过 `disable-jobs=com.apple.biometrickitd` 停用系统原任务，避免 Mach 服务重名。
+- **发布 `/arm-io/mesa` 节点**：在 sheng 内核设备树注册表中创建带 `name` 属性的 `/arm-io/mesa` 节点（不发布 `mesaType`），让 MobileGestalt `HasMesa` / `touch-id` 返回真并让 System Settings 出现 Touch ID 入口。
+- **KeyStore 生物解锁（阶段 4）**：在 `AppleKeyStoreState` 增加 `sls = 7`（`BioUnlocked`）、`ss |= 0x10` 一次性生物解锁令牌及空口令 `aks_unlock_device` 消费逻辑；由 `sheng-biometricd` 在 `forUnlock` 匹配成功后通过受控内核通道触发。
+- **FPC 桥接（阶段 2）**：优先直接在 `sheng-biometricd` 内通过 `org.unixnu.fingerprint` 实现 enroll/identify/DB 封装，并沿用现有 `/var/run/sheng-fp-operation.lock` 与每启动一次 `BIO_INIT` receipt，不破坏现有 `Xiaomi Fingerprint.app` 与 sudo 指纹。
