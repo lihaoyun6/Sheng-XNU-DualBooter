@@ -813,6 +813,7 @@ diff --git a/scripts/build-boot-runtime.py b/scripts/build-boot-runtime.py
             "existing plist: keep every unrelated override, only merge the required keys",
             "Existing SSH enablement survives the boot policy",
             "<key>com.openssh.sshd</key><false/>",
+            "Weather,WeatherWidget,system_profiler",
         ):
             self.assertIn(marker, text)
         self.assertIn(Path("package/BootWatchdogPolicy.c"), watchdog_patches.EXPECTED_FILES)
