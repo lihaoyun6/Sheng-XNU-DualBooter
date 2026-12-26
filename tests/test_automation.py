@@ -105,7 +105,7 @@ class PatchUnixnuShengTests(unittest.TestCase):
                 self.assertEqual(board["payload"]["runtime"]["data_gib"], gib - 20)
                 macos = board["os_overrides"]["macos-27.3-26C5035r"]["payload"]["runtime"]
                 self.assertEqual(macos["data_gib"], gib - 20)
-                self.assertEqual(macos["data_seed_tool"], "scripts/make-macos-combined-seed.py")
+                self.assertEqual(macos["data_seed_tool"], "scripts/make-macos-data-seed.py")
                 self.assertEqual(board["board"]["name"], "sheng")
 
                 header = (device / "drivers/ShengUfs/RootLayout.h").read_text()
@@ -401,22 +401,16 @@ diff --git a/package/ShengBattery.cpp b/package/ShengBattery.cpp
 
     def test_storage_group_patches_wired_and_board_tool_switched(self) -> None:
         core_patch = ROOT / "patches/fix-storage-volume-group/unixnu-core-storage-group.patch"
-        darwin_patch = ROOT / "patches/fix-storage-volume-group/darwinboot-packed-v2.patch"
-        ram_patch = ROOT / "patches/fix-storage-volume-group/ram-block-composite.patch"
-        ufs_patch = ROOT / "patches/fix-storage-volume-group/sheng-ufs-composite.patch"
-        device_patch = ROOT / "patches/fix-storage-volume-group/unixnu-sheng-composite.patch"
-        for path in (core_patch, darwin_patch, ram_patch, ufs_patch, device_patch):
-            self.assertTrue(path.is_file(), path)
+        self.assertTrue(core_patch.is_file())
+        for obsolete in (
+            "darwinboot-packed-v2.patch",
+            "ram-block-composite.patch",
+            "sheng-ufs-composite.patch",
+            "unixnu-sheng-composite.patch",
+        ):
+            self.assertFalse((ROOT / "patches/fix-storage-volume-group" / obsolete).exists(), obsolete)
         core = core_patch.read_text()
         for marker in (
-            "scripts/make-macos-combined-seed.py",
-            "NATIVE_OWNER_COMBINED_DATA=1",
-            "DBRDISK1 version 2",
-            "len(data_identities)",
-            "256 * 1024**2",
-            "1024**4",
-            "seed_mod.new_volume(work / 'scratch.cdr', '2g') as scratch",
-            "macos-owner-data-firmlinks.patch",
             "macos-owner-volume-group.patch",
             "vfs_setmntsystemdata(data_mount)",
             "native_owner_data_volfsid",
@@ -431,14 +425,27 @@ diff --git a/package/ShengBattery.cpp b/package/ShengBattery.cpp
             "native_rosv_wrap_child_iterator",
             "native_rosv_rewrite_matching_alias",
             "native_rosv_bsd_slice_suffix",
+            "native_rosv_uuid_object_nonzero",
+            'is_sys ? "System" : "Data"',
+            "is_sys ? 0x1ULL : 0x40ULL",
             "VolGroupMntFromName",
             "kIOBSDNameKey",
             "native_owner_macos_data_device_internal",
             "VATTR_CLEAR_SUPPORTED(args->a_vap, va_name)",
-            "native_owner_data_diag",
-            "native_ram_block_volume_seed_diag",
         ):
             self.assertIn(marker, core)
+        for removed in (
+            "make-macos-combined-seed.py",
+            "NATIVE_OWNER_COMBINED_DATA",
+            "DBRDISK1 version 2",
+            "native_owner_data_diag",
+            "native_ram_block_volume_seed_diag",
+            "native_rosv_find_base_system_bsd",
+            "has_other_system",
+            "scripts/unixnu/runtime.py",
+            "macos-owner-data-firmlinks.patch",
+        ):
+            self.assertNotIn(removed, core)
         for reverted in (
             "base_vol == NULL",
             "native_union_identity(base) == base && native_union_identity(top) == base",
@@ -454,73 +461,21 @@ diff --git a/package/ShengBattery.cpp b/package/ShengBattery.cpp
                 any(line.startswith("+") and obsolete in line for line in core.splitlines()),
                 obsolete,
             )
-        darwin = darwin_patch.read_text()
-        for marker in (
-            "diff --git a/DarwinBootPkg/Driver/PackedRamdisk.h b/DarwinBootPkg/Driver/PackedRamdisk.h",
-            "ReadUnaligned32 ((CONST UINT32 *)(Bytes + 8)) != 2",
-            "version not in (1, 2)",
-            "maximum_v2",
-        ):
-            self.assertIn(marker, darwin)
-        ram = ram_patch.read_text()
-        for marker in (
-            "struct OwnerCombinedBase",
-            "native_ufs_owner_base_read",
-            "native_ufs_owner_base_digest",
-            "ramU32(p+8)!=1 && ramU32(p+8)!=2",
-            "native_ram_block_authenticates",
-            "SHNGCOMB1",
-            "if (ownerBase) attachStore()",
-            "native_ram_block_volume_seed_diag",
-            "describeVolumeMedia",
-            "volumeSeedDiagnostic",
-        ):
-            self.assertIn(marker, ram)
-        ufs = ufs_patch.read_text()
-        for marker in (
-            "ml_static_ptovirt (physical)",
-            "packed->getLength () == 16",
-            "gPhysBase",
-            "readVerifiedSync",
-            "signedImageDigest",
-            "native_ufs_owner_base_authenticates",
-            "ownerBaseOnline",
-            "gOwnerCombinedSeed",
-        ):
-            self.assertIn(marker, ufs)
-        device = device_patch.read_text()
-        self.assertIn("native_ram_block_authenticates", device)
-        for marker in (
-            "patches/xnu-12377/sheng-startup-failure-log.patch",
-            "native_owner_data_diag",
-            'offline scratch Data mount failed: %d (%s)',
-        ):
-            self.assertIn(marker, device)
-        self.assertIn(
-            Path("patches/xnu-12377/sheng-startup-failure-log.patch"),
-            storage_patches.DEVICE_FILES,
-        )
-        self.assertIn(
-            Path("DarwinBootPkg/Driver/PackedRamdisk.h"),
-            storage_patches.DARWINBOOT_FILES,
-        )
-        self.assertIn(
-            Path("profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-owner-data-firmlinks.patch"),
+        self.assertEqual(
             storage_patches.CORE_FILES,
-        )
-        self.assertIn(
-            Path("profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-owner-volume-group.patch"),
-            storage_patches.CORE_FILES,
+            (Path("profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-owner-volume-group.patch"),),
         )
         self.assertIn(
             "storage_patches.main([str(device_dir), \"--unixnu\", str(unixnu_dir)])",
             (ROOT / "tools/patch_unixnu_sheng.py").read_text(),
         )
 
-        old_board = '["os_overrides"."macos-27.3-26C5035r"."payload"."runtime"]\n"data_seed_tool" = "scripts/make-macos-data-seed.py"\n'
-        new_board = '["os_overrides"."macos-27.3-26C5035r"."payload"."runtime"]\n"data_seed_tool" = "scripts/make-macos-combined-seed.py"\n'
-        self.assertEqual(storage_patches.patch_board_text(old_board), new_board)
-        self.assertEqual(storage_patches.patch_board_text(new_board), new_board)
+        old_board = ('["os_overrides"."macos-27.3-26C5035r"."payload"."runtime"]\n'
+                     '"data_seed_tool" = "scripts/make-macos-data-seed.py"\n')
+        combined_board = ('["os_overrides"."macos-27.3-26C5035r"."payload"."runtime"]\n'
+                          '"data_seed_tool" = "scripts/make-macos-combined-seed.py"\n')
+        self.assertEqual(storage_patches.patch_board_text(old_board), old_board)
+        self.assertEqual(storage_patches.patch_board_text(combined_board), old_board)
         with self.assertRaises(storage_patches.PatchError):
             storage_patches.patch_board_text('["board"]\nname = "sheng"\n')
 
@@ -540,24 +495,24 @@ diff --git a/package/ShengBattery.cpp b/package/ShengBattery.cpp
 
         with tempfile.TemporaryDirectory() as tmp:
             repo = Path(tmp) / "repo"
-            init_repo(repo, {"NativeUfs.cpp": "line1\nline2\n"})
+            init_repo(repo, {"profile.patch": "line1\nline2\n"})
             mini = Path(tmp) / "mini.patch"
             mini.write_text(
                 """\
-diff --git a/NativeUfs.cpp b/NativeUfs.cpp
---- a/NativeUfs.cpp
-+++ b/NativeUfs.cpp
+diff --git a/profile.patch b/profile.patch
+--- a/profile.patch
++++ b/profile.patch
 @@ -1,2 +1,2 @@
  line1
 -line2
 +line2-patched
 """
             )
-            self.assertEqual(storage_patches.apply_patch(repo, mini, (Path("NativeUfs.cpp"),)), "applied")
-            self.assertEqual(storage_patches.apply_patch(repo, mini, (Path("NativeUfs.cpp"),)), "already applied")
-            self.assertEqual((repo / "NativeUfs.cpp").read_text(), "line1\nline2-patched\n")
+            self.assertEqual(storage_patches.apply_patch(repo, mini, (Path("profile.patch"),)), "applied")
+            self.assertEqual(storage_patches.apply_patch(repo, mini, (Path("profile.patch"),)), "already applied")
+            self.assertEqual((repo / "profile.patch").read_text(), "line1\nline2-patched\n")
             with self.assertRaises(storage_patches.PatchError):
-                storage_patches.apply_patch(repo, mini, (Path("Missing.cpp"),))
+                storage_patches.apply_patch(repo, mini, (Path("Missing.patch"),))
 
     def test_next_boot_sysctl_patch_wired_and_applies_idempotently(self) -> None:
         patch_file = ROOT / "patches/fix-next-boot/unixnu-sheng-next-boot.patch"

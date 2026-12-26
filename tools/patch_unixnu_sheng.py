@@ -207,8 +207,7 @@ def apply_patch(device_dir: Path, partition_gib: int, data_gib: int | None = Non
     if battery_patches.main([str(device_dir)]) != 0:
         raise PatchError("failed to apply fix-battery-stats patches")
 
-    # Apply the single APFS container/volume group patches across UniXNU, its
-    # RamBlock submodule and the device/ShengUfs repositories.
+    # Apply the v1 cross-container APFS volume-group XNU patch to UniXNU.
     if storage_patches.main([str(device_dir), "--unixnu", str(unixnu_dir)]) != 0:
         raise PatchError("failed to apply fix-storage-volume-group patches")
 

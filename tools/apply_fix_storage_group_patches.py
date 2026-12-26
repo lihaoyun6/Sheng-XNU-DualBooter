@@ -1,16 +1,13 @@
 #!/usr/bin/env python3
-"""Apply the single APFS container/volume group storage patches to UniXNU checkouts.
+"""Apply the v1 cross-container volume-group XNU patch to a UniXNU checkout.
 
-The fixes span five git repositories:
-  * UniXNU core (runtime/seed builder, storage build flag, macOS XNU patch files)
-  * UniXNU/drivers/DarwinBoot (accept DBRDISK1 version 2 combined-container packed seed)
-  * UniXNU/drivers/RamBlock (composite OS base + delta seed + persistent overlay)
-  * UniXNU-sheng device package (root authorization accepts the composite provider)
-  * UniXNU-sheng/drivers/ShengUfs (verified OS window as the composite base and its exports)
+The owner Data seed is the original Data-only DBRDISK1 v1 image
+(scripts/make-macos-data-seed.py).  The System root is the separate SystemOS
+cryptex; the XNU patch mirrors shared capacity and synthesizes the virtual
+System/Data APFS volume group at the IOKit userland boundary.
 
-The board.toml change selecting scripts/make-macos-combined-seed.py is made by
-patch_unixnu_sheng.py through patch_board_text(); this helper only applies the
-repository patches and is idempotent.
+patch_unixnu_sheng.py calls patch_board_text() to keep board.toml on the v1
+Data-only seed builder; this helper is idempotent.
 """
 from __future__ import annotations
 
@@ -24,31 +21,12 @@ import tomllib
 ROOT = Path(__file__).resolve().parents[1]
 PATCH_DIR = ROOT / "patches/fix-storage-volume-group"
 CORE_PATCH = PATCH_DIR / "unixnu-core-storage-group.patch"
-DARWINBOOT_PATCH = PATCH_DIR / "darwinboot-packed-v2.patch"
-RAM_PATCH = PATCH_DIR / "ram-block-composite.patch"
-UFS_PATCH = PATCH_DIR / "sheng-ufs-composite.patch"
-DEVICE_PATCH = PATCH_DIR / "unixnu-sheng-composite.patch"
 
 CORE_FILES = (
-    Path("scripts/build-sheng-source-storage.py"),
-    Path("scripts/unixnu/runtime.py"),
-    Path("profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-owner-data-firmlinks.patch"),
     Path("profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-owner-volume-group.patch"),
 )
-DARWINBOOT_FILES = (
-    Path("DarwinBootPkg/Driver/PackedRamdisk.h"),
-    Path("Test/packed_ramdisk.py"),
-    Path("Test/test-packed-ramdisk.py"),
-)
-RAM_FILES = (Path("NativeRamBlock.cpp"), Path("DirectDisk.h"), Path("SparseDisk.h"))
-UFS_FILES = (Path("NativeUfs.cpp"),)
-DEVICE_FILES = (
-    Path("package/SourceRootBinding.cpp"),
-    Path("patches/xnu-12377/sheng-startup-failure-log.patch"),
-)
 
-OLD_SEED_TOOL = '"scripts/make-macos-data-seed.py"'
-NEW_SEED_TOOL = '"scripts/make-macos-combined-seed.py"'
+DATA_SEED_TOOL = "scripts/make-macos-data-seed.py"
 
 
 class PatchError(RuntimeError):
@@ -90,44 +68,33 @@ def apply_patch(repo: Path, patch: Path, expected_files: tuple[Path, ...]) -> st
 
 
 def patch_board_text(text: str) -> str:
-    """Point the macOS runtime Data seed tool at the combined-container builder."""
-    if NEW_SEED_TOOL in text and OLD_SEED_TOOL not in text:
-        return text
+    """Restore board.toml to the v1 Data-only seed builder."""
     pattern = re.compile(
-        r'^([ \t]*"?data_seed_tool"?[ \t]*=[ \t]*)"scripts/make-macos-data-seed\.py"(.*)$',
+        r'^([ \t]*"?data_seed_tool"?[ \t]*=[ \t]*)"scripts/make-macos-(?:combined|data)-seed\.py"(.*)$',
         flags=re.MULTILINE,
     )
-    patched, count = pattern.subn(rf'\1"scripts/make-macos-combined-seed.py"\2', text)
+    patched, count = pattern.subn(rf'\1"{DATA_SEED_TOOL}"\2', text)
     if count != 1:
         raise PatchError(
-            'board.toml: expected exactly one data_seed_tool = '
-            '"scripts/make-macos-data-seed.py" entry in the macOS runtime override, '
+            'board.toml: expected exactly one data_seed_tool entry in the macOS runtime override, '
             f"found {count}"
         )
     try:
         parsed = tomllib.loads(patched)
     except tomllib.TOMLDecodeError as exc:
-        raise PatchError(f"board.toml is not valid TOML after data_seed_tool patch: {exc}") from exc
+        raise PatchError(f"board.toml is not valid TOML after data_seed_tool restore: {exc}") from exc
     macos = parsed.get("os_overrides", {}).get("macos-27.3-26C5035r", {})
     tool = macos.get("payload", {}).get("runtime", {}).get("data_seed_tool")
-    if tool != "scripts/make-macos-combined-seed.py":
+    if tool != DATA_SEED_TOOL:
         raise PatchError("board.toml data_seed_tool validation failed")
     return patched
 
 
 def apply_all(device: Path, unixnu: Path) -> list[tuple[str, str]]:
-    device = device.resolve()
     unixnu = unixnu.resolve()
     if not unixnu.is_dir():
         raise PatchError(f"UniXNU core checkout not found: {unixnu}")
-    results = [
-        ("unixnu-core", apply_patch(unixnu, CORE_PATCH, CORE_FILES)),
-        ("darwinboot", apply_patch(unixnu / "drivers/DarwinBoot", DARWINBOOT_PATCH, DARWINBOOT_FILES)),
-        ("ram-block", apply_patch(unixnu / "drivers/RamBlock", RAM_PATCH, RAM_FILES)),
-        ("unixnu-sheng", apply_patch(device, DEVICE_PATCH, DEVICE_FILES)),
-        ("sheng-ufs", apply_patch(device / "drivers/ShengUfs", UFS_PATCH, UFS_FILES)),
-    ]
-    return results
+    return [("unixnu-core", apply_patch(unixnu, CORE_PATCH, CORE_FILES))]
 
 
 def main(argv: list[str] | None = None) -> int:
