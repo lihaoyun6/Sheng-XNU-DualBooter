@@ -132,24 +132,22 @@ def apply_board(device: Path) -> str:
     return "applied"
 
 
-def apply_all(device: Path, unixnu: Path) -> list[tuple[str, str]]:
-    device = device.resolve()
+def apply_all(unixnu: Path, device: Path | None = None) -> list[tuple[str, str]]:
     unixnu = unixnu.resolve()
     driver = unixnu / "drivers/GopFramebuffer"
-    return [
-        ("gopframebuffer", apply_patch(driver, DRIVER_PATCH, DRIVER_FILES)),
-        ("board-fixup", apply_board(device)),
-    ]
+    results = [("gopframebuffer", apply_patch(driver, DRIVER_PATCH, DRIVER_FILES))]
+    if device is not None:
+        results.append(("board-fixup", apply_board(device)))
+    return results
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("device", type=Path, help="UniXNU-sheng checkout")
-    parser.add_argument("--unixnu", type=Path, help="UniXNU core checkout (default: sibling UniXNU)")
+    parser.add_argument("unixnu", type=Path, help="UniXNU core checkout")
+    parser.add_argument("--device", type=Path, help="optional UniXNU-sheng checkout; also patch board.toml")
     args = parser.parse_args(argv)
-    unixnu = args.unixnu if args.unixnu is not None else args.device.parent / "UniXNU"
     try:
-        results = apply_all(args.device, unixnu)
+        results = apply_all(args.unixnu, args.device)
     except (PatchError, OSError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1

@@ -182,7 +182,7 @@ class PatchUnixnuShengTests(unittest.TestCase):
             self._audio_hal_patch_main.assert_called_once_with([str(device.resolve())])
             self._orientation_patch_main.assert_called_once_with([str(device.resolve())])
             self._display_rotation_patch_main.assert_called_once_with(
-                [str(device.resolve()), "--unixnu", str((Path(tmp) / "UniXNU").resolve())]
+                [str((Path(tmp) / "UniXNU").resolve())]
             )
             self._watchdog_patch_main.assert_called_once_with([str(device.resolve())])
             self._storage_patch_main.assert_called_once_with(
@@ -207,9 +207,7 @@ class PatchUnixnuShengTests(unittest.TestCase):
                 [str(device.resolve()), "--unixnu", str(custom.resolve())]
             )
             self._powerlog_patch_main.assert_called_once_with([str(custom.resolve())])
-            self._display_rotation_patch_main.assert_called_once_with(
-                [str(device.resolve()), "--unixnu", str(custom.resolve())]
-            )
+            self._display_rotation_patch_main.assert_called_once_with([str(custom.resolve())])
 
     def test_rejects_missing_or_duplicate_root_layout_line(self) -> None:
         with self.assertRaises(patch.PatchError):
@@ -1024,10 +1022,9 @@ diff --git a/src/QcomCamIsp.c b/src/QcomCamIsp.c
         ):
             self.assertIn(marker, text)
         self.assertIn(Path("NativeLegacyDisplay.cpp"), display_rotation_patches.DRIVER_FILES)
-        self.assertIn(
-            'display_rotation_patches.main([str(device_dir), "--unixnu", str(unixnu_dir)])',
-            (ROOT / "tools/patch_unixnu_sheng.py").read_text(),
-        )
+        patch_tool = (ROOT / "tools/patch_unixnu_sheng.py").read_text()
+        self.assertIn("display_rotation_patches.main([str(unixnu_dir)])", patch_tool)
+        self.assertIn("display_rotation_patches.patch_board_text(board_text)", patch_tool)
         board = """\
 ["os_overrides"."macos-27.3-26C5035r"."payload"]
 "text_fixups" = [
