@@ -1,0 +1,206 @@
+diff --git a/include/QcomCamIsp.h b/include/QcomCamIsp.h
+index 69b3828..6817a80 100644
+--- a/include/QcomCamIsp.h
++++ b/include/QcomCamIsp.h
+@@ -1,7 +1,8 @@
+ /* SPDX-License-Identifier: BSD-2-Clause-Patent */
+ /*
+- * QcomCamIsp.h - Freestanding MIPI CSI-2 packed RAW10 -> NV12 Bayer debayer
+- * with black-level subtraction, gray-world AWB, auto-exposure gain, and 2.2 sRGB gamma.
++ * QcomCamIsp.h - Freestanding MIPI CSI-2 packed RAW10 -> NV12/YUY2 Bayer debayer
++ * with black-level subtraction, center-weighted auto-exposure gain, softened gray-world AWB,
++ * sRGB gamma with mild contrast, and chroma saturation boost.
+  */
+ #ifndef QCOM_CAM_ISP_H
+ #define QCOM_CAM_ISP_H
+diff --git a/src/QcomCamIsp.c b/src/QcomCamIsp.c
+index 3a8b133..a088bad 100644
+--- a/src/QcomCamIsp.c
++++ b/src/QcomCamIsp.c
+@@ -1,10 +1,23 @@
+ /* SPDX-License-Identifier: BSD-2-Clause-Patent */
+ /*
+- * QcomCamIsp.c - MIPI CSI-2 packed RAW10 -> BT.601 limited-range NV12 Bayer debayer
+- * with black-level subtraction, gray-world AWB, auto-exposure gain, and 2.2 sRGB gamma LUT.
++ * QcomCamIsp.c - MIPI CSI-2 packed RAW10 -> BT.601 limited-range NV12/YUY2 Bayer debayer
++ * with black-level subtraction, center-weighted auto-exposure gain, softened gray-world AWB,
++ * sRGB gamma LUT with a mild contrast curve, and chroma saturation boost.
+  */
+ #include "QcomCamIsp.h"
+ 
++enum {
++    kAeTarget = 88,          /* post-black/gain linear mean; sRGB LUT -> ~159 before video-range encoding */
++    kAeMaxGain = 16 * 256,
++    kAwbStrengthNum = 3,     /* keep 1/4 of the uncorrected tint so colored subjects do not wash out */
++    kAwbStrengthDen = 4,
++    kSaturationNum = 5,      /* 1.25x chroma gain in limited-range 4:2:2 */
++    kSaturationDen = 4,
++    kContrastNum = 17,       /* gentle 1.06x contrast around mid-gray */
++    kContrastDen = 16,
++    kMidGray = 128
++};
++
+ static const uint8_t kGammaLut[256] QCOM_CAM_RO_DATA = {
+       0, 13, 22, 28, 34, 38, 42, 46, 50, 53, 56, 59, 61, 64, 66, 69,
+      71, 73, 75, 77, 79, 81, 83, 85, 86, 88, 90, 92, 93, 95, 96, 98,
+@@ -70,6 +83,28 @@ static inline uint8_t clamp_u8(int32_t v)
+     return (uint8_t)v;
+ }
+ 
++static inline uint8_t tone_map(int32_t v)
++{
++    const uint8_t gamma = kGammaLut[clamp_u8(v)];
++    const int32_t contrast = kMidGray + ((int32_t)gamma - kMidGray) * kContrastNum / kContrastDen;
++    return clamp_u8(contrast);
++}
++
++static inline uint8_t chroma_map(int32_t c)
++{
++    c = c * kSaturationNum / kSaturationDen;
++    if (c < -112) c = -112;
++    if (c > 112) c = 112;
++    return (uint8_t)(c + 128);
++}
++
++static inline uint32_t blend_gain(uint32_t base, uint32_t gain, uint32_t num, uint32_t den)
++{
++    const int64_t delta = (int64_t)gain - (int64_t)base;
++    const int64_t mixed = (int64_t)base + delta * (int64_t)num / (int64_t)den;
++    return (uint32_t)mixed;
++}
++
+ static inline void split_bayer(QcomCamBayerFmt fmt, int32_t p00, int32_t p01,
+                                int32_t p10, int32_t p11,
+                                int32_t *out_r, int32_t *out_g, int32_t *out_b)
+@@ -95,17 +130,20 @@ static void compute_ae_awb_gains(const uint8_t *raw, uint32_t raw_w, uint32_t ra
+                                  uint32_t raw_stride, QcomCamBayerFmt fmt, int32_t blk,
+                                  uint32_t *out_gain_r, uint32_t *out_gain_g, uint32_t *out_gain_b)
+ {
+-    /* 30x16 grid sample for auto-exposure gain & gray-world AWB */
+-    uint64_t sum_r = 1ULL, sum_g = 1ULL, sum_b = 1ULL;
+-    uint32_t samples = 0U;
++    /* 30x16 grid sample: center-weighted auto-exposure gain & gray-world AWB */
++    uint64_t sum_r = 1ULL, sum_g = 1ULL, sum_b = 1ULL, weight_sum = 0ULL;
+     for (uint32_t gy = 1U; gy < 17U; gy++) {
+         uint32_t sy = ((gy * raw_h) / 18U) & ~1U;
+         if (sy + 1U >= raw_h) sy = (raw_h - 2U) & ~1U;
+         const uint8_t *r0 = raw + (size_t)sy * raw_stride;
+         const uint8_t *r1 = r0 + raw_stride;
++        const int32_t dy = (int32_t)gy * 2 - 17;
+         for (uint32_t gx = 1U; gx < 31U; gx++) {
+             uint32_t sx = ((gx * raw_w) / 32U) & ~1U;
+             if (sx + 1U >= raw_w) sx = (raw_w - 2U) & ~1U;
++            const int32_t dx = (int32_t)gx * 2 - 31;
++            const uint32_t w = (dx >= -10 && dx <= 10 && dy >= -6 && dy <= 6) ? 3U :
++                               (dx >= -20 && dx <= 20 && dy >= -11 && dy <= 11) ? 2U : 1U;
+             int32_t p00 = (int32_t)qcom_cam_raw10_px8(r0, sx)      - blk;
+             int32_t p01 = (int32_t)qcom_cam_raw10_px8(r0, sx + 1U) - blk;
+             int32_t p10 = (int32_t)qcom_cam_raw10_px8(r1, sx)      - blk;
+@@ -116,26 +154,27 @@ static void compute_ae_awb_gains(const uint8_t *raw, uint32_t raw_w, uint32_t ra
+             if (p11 < 0) p11 = 0;
+             int32_t rr, gg, bb;
+             split_bayer(fmt, p00, p01, p10, p11, &rr, &gg, &bb);
+-            sum_r += (uint64_t)(rr * 2);
+-            sum_g += (uint64_t)(gg * 2);
+-            sum_b += (uint64_t)(bb * 2);
+-            samples++;
++            sum_r += (uint64_t)(uint32_t)(rr * 2) * w;
++            sum_g += (uint64_t)(uint32_t)(gg * 2) * w;
++            sum_b += (uint64_t)(uint32_t)(bb * 2) * w;
++            weight_sum += w;
+         }
+     }
+ 
+-    const uint32_t avg_g = (uint32_t)(sum_g / ((uint64_t)samples * 2ULL + 1ULL));
+-    uint32_t gain_g = (avg_g >= 4U) ? ((64U * 256U) / avg_g) : (16U * 256U);
++    const uint32_t avg_g = (uint32_t)(sum_g / (weight_sum * 2ULL + 1ULL));
++    uint32_t gain_g = (avg_g >= 4U) ? ((uint32_t)kAeTarget * 256U / avg_g) : (uint32_t)kAeMaxGain;
+     if (gain_g < 256U) gain_g = 256U;
+-    if (gain_g > 12U * 256U) gain_g = 12U * 256U;
+-    uint32_t gain_r = (uint32_t)(((uint64_t)gain_g * sum_g) / (sum_r + 1ULL));
+-    uint32_t gain_b = (uint32_t)(((uint64_t)gain_g * sum_g) / (sum_b + 1ULL));
+-    if (gain_r < gain_g / 2U) gain_r = gain_g / 2U;
+-    if (gain_r > gain_g * 3U) gain_r = gain_g * 3U;
+-    if (gain_b < gain_g / 2U) gain_b = gain_g / 2U;
+-    if (gain_b > gain_g * 3U) gain_b = gain_g * 3U;
+-    *out_gain_r = gain_r;
++    if (gain_g > (uint32_t)kAeMaxGain) gain_g = (uint32_t)kAeMaxGain;
++    uint32_t neutral_r = (uint32_t)(((uint64_t)gain_g * sum_g) / (sum_r + 1ULL));
++    uint32_t neutral_b = (uint32_t)(((uint64_t)gain_g * sum_g) / (sum_b + 1ULL));
++    if (neutral_r < gain_g / 2U) neutral_r = gain_g / 2U;
++    if (neutral_r > gain_g * 3U) neutral_r = gain_g * 3U;
++    if (neutral_b < gain_g / 2U) neutral_b = gain_g / 2U;
++    if (neutral_b > gain_g * 3U) neutral_b = gain_g * 3U;
++    /* Softened gray-world: colored scenes keep some natural warmth/saturation. */
++    *out_gain_r = blend_gain(gain_g, neutral_r, kAwbStrengthNum, kAwbStrengthDen);
+     *out_gain_g = gain_g;
+-    *out_gain_b = gain_b;
++    *out_gain_b = blend_gain(gain_g, neutral_b, kAwbStrengthNum, kAwbStrengthDen);
+ }
+ 
+ static inline void debayer_px_rgb(const uint8_t *r0, const uint8_t *r1, uint32_t sx,
+@@ -155,9 +194,9 @@ static inline void debayer_px_rgb(const uint8_t *r0, const uint8_t *r1, uint32_t
+     int32_t r_lin, g_lin, b_lin;
+     split_bayer(fmt, p00, p01, p10, p11, &r_lin, &g_lin, &b_lin);
+ 
+-    *out_r = kGammaLut[clamp_u8((int32_t)(((uint32_t)r_lin * gain_r) >> 8))];
+-    *out_g = kGammaLut[clamp_u8((int32_t)(((uint32_t)g_lin * gain_g) >> 8))];
+-    *out_b = kGammaLut[clamp_u8((int32_t)(((uint32_t)b_lin * gain_b) >> 8))];
++    *out_r = tone_map((int32_t)(((uint32_t)r_lin * gain_r) >> 8));
++    *out_g = tone_map((int32_t)(((uint32_t)g_lin * gain_g) >> 8));
++    *out_b = tone_map((int32_t)(((uint32_t)b_lin * gain_b) >> 8));
+ }
+ 
+ int qcom_cam_debayer_raw10_to_nv12(const uint8_t *raw, uint32_t raw_w, uint32_t raw_h,
+@@ -197,8 +236,8 @@ int qcom_cam_debayer_raw10_to_nv12(const uint8_t *raw, uint32_t raw_w, uint32_t
+ 
+             y_row[dx] = clamp_u8(((66 * r8 + 129 * g8 + 25 * b8 + 128) >> 8) + 16);
+             if (uv_row && ((dx & 1U) == 0U)) {
+-                uv_row[dx]      = clamp_u8(((-38 * r8 - 74 * g8 + 112 * b8 + 128) >> 8) + 128);
+-                uv_row[dx + 1U] = clamp_u8(((112 * r8 - 94 * g8 - 18 * b8 + 128) >> 8) + 128);
++                uv_row[dx]      = chroma_map((-38 * r8 - 74 * g8 + 112 * b8 + 128) >> 8);
++                uv_row[dx + 1U] = chroma_map((112 * r8 - 94 * g8 - 18 * b8 + 128) >> 8);
+             }
+         }
+     }
+@@ -248,9 +287,9 @@ int qcom_cam_debayer_raw10_to_yuy2(const uint8_t *raw, uint32_t raw_w, uint32_t
+             const int32_t bm = ((int32_t)b0p + (int32_t)b1p) >> 1;
+ 
+             dst_row[dx * 2U + 0U] = clamp_u8(((66 * r0p + 129 * g0p + 25 * b0p + 128) >> 8) + 16);
+-            dst_row[dx * 2U + 1U] = clamp_u8(((-38 * rm - 74 * gm + 112 * bm + 128) >> 8) + 128);
++            dst_row[dx * 2U + 1U] = chroma_map((-38 * rm - 74 * gm + 112 * bm + 128) >> 8);
+             dst_row[dx * 2U + 2U] = clamp_u8(((66 * r1p + 129 * g1p + 25 * b1p + 128) >> 8) + 16);
+-            dst_row[dx * 2U + 3U] = clamp_u8(((112 * rm - 94 * gm - 18 * bm + 128) >> 8) + 128);
++            dst_row[dx * 2U + 3U] = chroma_map((112 * rm - 94 * gm - 18 * bm + 128) >> 8);
+         }
+     }
+     return 0;
+diff --git a/tests/cam_isp_host.c b/tests/cam_isp_host.c
+index f885817..e937208 100644
+--- a/tests/cam_isp_host.c
++++ b/tests/cam_isp_host.c
+@@ -113,6 +113,12 @@ int main(void)
+     assert(qcom_cam_debayer_raw10_to_yuy2(raw, rw, rh, rs, QCOM_CAM_BAYER_GRBG, yuy2, dw, dh) == 0);
+     assert(yuy2[0] == 16U && yuy2[1] == 128U && yuy2[2] == 16U && yuy2[3] == 128U);
+ 
++    /* Low-light neutral gray (~4 after black level) is exposed to a brighter midtone with neutral chroma. */
++    fill_solid_bayer(raw, rw, rh, rs, QCOM_CAM_BAYER_BGGR, 80U, 80U, 80U);
++    assert(qcom_cam_debayer_raw10_to_yuy2(raw, rw, rh, rs, QCOM_CAM_BAYER_BGGR, yuy2, dw, dh) == 0);
++    assert(yuy2[0] >= 125U && yuy2[0] <= 170U && yuy2[2] == yuy2[0]);
++    assert(yuy2[1] >= 126U && yuy2[1] <= 130U && yuy2[3] >= 126U && yuy2[3] <= 130U);
++
+     /* Neutral gray frame across all Bayer orders -> U/V near 128 */
+     for (size_t f = 0; f < 4U; f++) {
+         fill_solid_bayer(raw, rw, rh, rs, fmts[f], 512U, 512U, 512U);
+@@ -127,9 +133,11 @@ int main(void)
+     fill_solid_bayer(raw, rw, rh, rs, QCOM_CAM_BAYER_GRBG, 900U, 200U, 100U);
+     assert(qcom_cam_debayer_raw10_to_yuy2(raw, rw, rh, rs, QCOM_CAM_BAYER_GRBG, yuy2, dw, dh) == 0);
+     assert(yuy2[3] > yuy2[1]);
++    assert(yuy2[3] >= yuy2[1] + 70U);   /* chroma saturation boost */
+     fill_solid_bayer(raw, rw, rh, rs, QCOM_CAM_BAYER_BGGR, 100U, 200U, 900U);
+     assert(qcom_cam_debayer_raw10_to_yuy2(raw, rw, rh, rs, QCOM_CAM_BAYER_BGGR, yuy2, dw, dh) == 0);
+     assert(yuy2[1] > yuy2[3]);
++    assert(yuy2[1] >= yuy2[3] + 70U);
+ 
+     free(yuy2);
+     free(raw);

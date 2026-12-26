@@ -21,6 +21,7 @@ import apply_fix_next_boot_patches as next_boot_patches  # noqa: E402
 import apply_fix_location_patches as location_patches  # noqa: E402
 import apply_fix_powerlog_after_unlock_patches as powerlog_patches  # noqa: E402
 import apply_fix_camera_privacy_led_patches as camera_led_patches  # noqa: E402
+import apply_fix_camera_color_patches as camera_color_patches  # noqa: E402
 import apply_fix_audio_hal_split_patches as audio_hal_patches  # noqa: E402
 import patch_unixnu_sheng as patch  # noqa: E402
 
@@ -81,6 +82,9 @@ class PatchUnixnuShengTests(unittest.TestCase):
         camera_led_patcher = mock.patch.object(camera_led_patches, "main", return_value=0)
         self._camera_led_patch_main = camera_led_patcher.start()
         self.addCleanup(camera_led_patcher.stop)
+        camera_color_patcher = mock.patch.object(camera_color_patches, "main", return_value=0)
+        self._camera_color_patch_main = camera_color_patcher.start()
+        self.addCleanup(camera_color_patcher.stop)
         audio_hal_patcher = mock.patch.object(audio_hal_patches, "main", return_value=0)
         self._audio_hal_patch_main = audio_hal_patcher.start()
         self.addCleanup(audio_hal_patcher.stop)
@@ -166,6 +170,7 @@ class PatchUnixnuShengTests(unittest.TestCase):
             patch.apply_patch(device, 128)
             self._battery_patch_main.assert_called_once_with([str(device.resolve())])
             self._camera_led_patch_main.assert_called_once_with([str(device.resolve())])
+            self._camera_color_patch_main.assert_called_once_with([str(device.resolve())])
             self._audio_hal_patch_main.assert_called_once_with([str(device.resolve())])
             self._watchdog_patch_main.assert_called_once_with([str(device.resolve())])
             self._storage_patch_main.assert_called_once_with(
@@ -869,6 +874,73 @@ diff --git a/package/ShengLed.cpp b/package/ShengLed.cpp
             self.assertEqual((repo / "package/ShengLed.cpp").read_text(), "line1\nline2-patched\n")
             with self.assertRaises(camera_led_patches.PatchError):
                 camera_led_patches.apply_patch(repo, mini, (Path("package/Missing.cpp"),))
+
+    def test_camera_color_patch_wired_and_applies_idempotently(self) -> None:
+        patch_file = ROOT / "patches/fix-camera-color/qcomcamera-color-enhancement.patch"
+        self.assertTrue(patch_file.is_file(), patch_file)
+        text = patch_file.read_text()
+        for marker in (
+            "diff --git a/include/QcomCamIsp.h b/include/QcomCamIsp.h",
+            "diff --git a/src/QcomCamIsp.c b/src/QcomCamIsp.c",
+            "diff --git a/tests/cam_isp_host.c b/tests/cam_isp_host.c",
+            "+    kAeTarget = 88,",
+            "+    kAeMaxGain = 16 * 256,",
+            "+    kAwbStrengthNum = 3,",
+            "+    kSaturationNum = 5,",
+            "+    kContrastNum = 17,",
+            "const uint32_t w = (dx >= -10 && dx <= 10 && dy >= -6 && dy <= 6) ? 3U :",
+            "*out_gain_r = blend_gain(gain_g, neutral_r, kAwbStrengthNum, kAwbStrengthDen);",
+            "uv_row[dx]      = chroma_map((-38 * r8 - 74 * g8 + 112 * b8 + 128) >> 8);",
+            "Low-light neutral gray (~4 after black level) is exposed to a brighter midtone with neutral chroma.",
+        ):
+            self.assertIn(marker, text)
+        for expected in ("include/QcomCamIsp.h", "src/QcomCamIsp.c", "tests/cam_isp_host.c"):
+            self.assertIn(Path(expected), camera_color_patches.DRIVER_FILES)
+        self.assertIn(
+            "camera_color_patches.main([str(device_dir)])",
+            (ROOT / "tools/patch_unixnu_sheng.py").read_text(),
+        )
+
+        def init_repo(directory: Path, files: dict[str, str]) -> None:
+            directory.mkdir(parents=True, exist_ok=True)
+            for rel, content in files.items():
+                target = directory / rel
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(content)
+            subprocess.run(["git", "-C", str(directory), "init", "-q"], check=True)
+            subprocess.run(["git", "-C", str(directory), "add", "-A"], check=True)
+            subprocess.run(
+                ["git", "-C", str(directory), "-c", "user.name=test", "-c", "user.email=test@example.com",
+                 "commit", "-qm", "init"],
+                check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "QcomCamera"
+            init_repo(repo, {"src/QcomCamIsp.c": "line1\nline2\n"})
+            mini = Path(tmp) / "mini.patch"
+            mini.write_text(
+                """\
+diff --git a/src/QcomCamIsp.c b/src/QcomCamIsp.c
+--- a/src/QcomCamIsp.c
++++ b/src/QcomCamIsp.c
+@@ -1,2 +1,2 @@
+ line1
+-line2
++line2-patched
+"""
+            )
+            self.assertEqual(
+                camera_color_patches.apply_patch(repo, mini, (Path("src/QcomCamIsp.c"),)),
+                "applied",
+            )
+            self.assertEqual(
+                camera_color_patches.apply_patch(repo, mini, (Path("src/QcomCamIsp.c"),)),
+                "already applied",
+            )
+            self.assertEqual((repo / "src/QcomCamIsp.c").read_text(), "line1\nline2-patched\n")
+            with self.assertRaises(camera_color_patches.PatchError):
+                camera_color_patches.apply_patch(repo, mini, (Path("src/Missing.c"),))
 
     def test_audio_hal_split_patch_wired_and_applies_idempotently(self) -> None:
         patch_file = ROOT / "patches/fix-audio-hal-split/unixnu-sheng-audio-hal-split-devices.patch"

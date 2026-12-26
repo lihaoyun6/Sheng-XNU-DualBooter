@@ -29,6 +29,7 @@ import apply_fix_next_boot_patches as next_boot_patches
 import apply_fix_location_patches as location_patches
 import apply_fix_powerlog_after_unlock_patches as powerlog_patches
 import apply_fix_camera_privacy_led_patches as camera_led_patches
+import apply_fix_camera_color_patches as camera_color_patches
 import apply_fix_audio_hal_split_patches as audio_hal_patches
 
 MIB = 1 << 20
@@ -214,6 +215,10 @@ def apply_patch(device_dir: Path, partition_gib: int, data_gib: int | None = Non
     # Apply the front camera privacy LED patch to the UniXNU-sheng package.
     if camera_led_patches.main([str(device_dir)]) != 0:
         raise PatchError("failed to apply fix-camera-led patches")
+
+    # Apply the camera ISP color/brightness enhancement patch to QcomCamera.
+    if camera_color_patches.main([str(device_dir)]) != 0:
+        raise PatchError("failed to apply fix-camera-color patches")
 
     # Apply the split Speaker/Microphone audio HAL patch to the device package.
     if audio_hal_patches.main([str(device_dir)]) != 0:
