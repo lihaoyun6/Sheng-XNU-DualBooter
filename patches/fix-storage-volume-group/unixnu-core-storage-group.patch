@@ -1,5 +1,5 @@
 diff --git a/profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-owner-volume-group.patch b/profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-owner-volume-group.patch
-index 0894bea..a85dbf3 100644
+index 0894bea..57187aa 100644
 --- a/profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-owner-volume-group.patch
 +++ b/profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-owner-volume-group.patch
 @@ -1,31 +1,17 @@
@@ -18,11 +18,11 @@ index 0894bea..a85dbf3 100644
 -
  diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
 -index 51f9cdf..ed7412f 100644
-+index 9bd5ced..bc2a60e 100644
++index 7c95c55..7259918 100644
  --- a/bsd/kern/kern_exec.c
  +++ b/bsd/kern/kern_exec.c
 -@@ -9663,6 +9663,9 @@ native_gpu_addon_release(void)
-+@@ -9892,6 +9892,8 @@ native_gpu_addon_release(void)
++@@ -9812,6 +9812,8 @@ native_gpu_addon_release(void)
   static int
   native_owner_macos_data_prepare(proc_t p, user_addr_t scratch)
   {
@@ -34,7 +34,7 @@ index 0894bea..a85dbf3 100644
   	dev_t device = NODEV;
   	int error = EINVAL;
 -@@ -9685,6 +9688,7 @@ native_owner_macos_data_prepare(proc_t p, user_addr_t scratch)
-+@@ -9914,6 +9916,7 @@ native_owner_macos_data_prepare(proc_t p, user_addr_t scratch)
++@@ -9834,6 +9836,7 @@ native_owner_macos_data_prepare(proc_t p, user_addr_t scratch)
   	native_owner_data_seed_size = size;
   	native_owner_data_stage = 1;
   	strlcpy(native_owner_data_device_path, device_path, sizeof(native_owner_data_device_path));
@@ -43,7 +43,7 @@ index 0894bea..a85dbf3 100644
   	user64_addr_t spec = scratch + 0x160;
   	uint16_t mode = 1;
 -@@ -9722,6 +9726,13 @@ native_owner_macos_data_prepare(proc_t p, user_addr_t scratch)
-+@@ -9951,6 +9954,8 @@ native_owner_macos_data_prepare(proc_t p, user_addr_t scratch)
++@@ -9871,6 +9874,8 @@ native_owner_macos_data_prepare(proc_t p, user_addr_t scratch)
   		/* The root is the read-only system volume and its Data volume is mounted (kern_newsysctl.c). */
   		extern volatile int native_owner_rosv_state;
   		native_owner_rosv_state = 2;
@@ -602,7 +602,7 @@ index 0894bea..a85dbf3 100644
   			/* filesystem is small enough to be reported honestly */
   			sfs.f_bsize = (user32_long_t)sfsp->f_bsize;
   			sfs.f_iosize = (user32_long_t)sfsp->f_iosize;
-@@ -448,29 +860,523 @@ index 79947ec..739c08d 100644
+@@ -448,29 +860,680 @@ index 79947ec..739c08d 100644
   		}
   		sfs.f_files = (user32_long_t)sfsp->f_files;
   		sfs.f_ffree = (user32_long_t)sfsp->f_ffree;
@@ -631,10 +631,101 @@ index 0894bea..a85dbf3 100644
 + 	}
 + #if !XNU_TARGET_OS_OSX
 + 	if (vp->v_mount != NULL && (vp->v_mount->mnt_flag & MNT_UNION) &&
++diff --git a/iokit/Kernel/IORegistryEntry.cpp b/iokit/Kernel/IORegistryEntry.cpp
++index 1d6b3aa..d7d22a2 100644
++--- a/iokit/Kernel/IORegistryEntry.cpp
+++++ b/iokit/Kernel/IORegistryEntry.cpp
++@@ -41,6 +41,13 @@
++ 
++ #include "IOKitKernelInternal.h"
++ 
+++#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
+++extern OSIterator *native_rosv_wrap_child_iterator(IORegistryEntry *entry,
+++    const IORegistryPlane *plane, OSIterator *iter, bool include_self);
+++extern bool native_rosv_skip_recursive_enter(IORegistryEntry *root,
+++    IORegistryEntry *next);
+++#endif
+++
++ /* * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * */
++ 
++ #define super OSObject
++@@ -2482,7 +2489,10 @@ IORegistryEntry *
++ IORegistryIterator::getNextObjectFlat( void )
++ {
++ 	IORegistryEntry *   next = NULL;
+++	IORegistryEntry *   wrapEntry = NULL;
++ 	OSArray *           links = NULL;
+++	OSIterator *        wrapIter = NULL;
+++	bool                includeSelf = false;
++ 
++ 	RLOCK;
++ 
++@@ -2493,7 +2503,14 @@ IORegistryIterator::getNextObjectFlat( void )
++ 		    && (links = ((options & kIORegistryIterateParents) ?
++ 		    where->current->getParentSetReference( plane ) :
++ 		    where->current->getChildSetReference( plane )))) {
++-			where->iter = OSCollectionIterator::withCollection( links );
+++			if (options & kIORegistryIterateParents) {
+++				where->iter = OSCollectionIterator::withCollection( links );
+++			} else {
+++				wrapEntry = where->current;
+++				wrapEntry->retain();
+++				includeSelf = (wrapEntry == root);
+++				links = OSArray::withArray( links, links->getCount());
+++			}
++ 		}
++ 	} else
++ 	// next sibling - release current
++@@ -2501,6 +2518,31 @@ IORegistryIterator::getNextObjectFlat( void )
++ 		where->current->release();
++ 	}
++ 
+++	UNLOCK;
+++
+++	if (wrapEntry) {
+++		if (links) {
+++			wrapIter = OSCollectionIterator::withCollection( links );
+++			links->release();
+++		}
+++#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
+++		if (wrapIter) {
+++			wrapIter = native_rosv_wrap_child_iterator( wrapEntry, plane,
+++			    wrapIter, includeSelf );
+++		}
+++#endif
+++		RLOCK;
+++		if (NULL == where->iter) {
+++			where->iter = wrapIter;
+++		} else if (wrapIter) {
+++			wrapIter->release();
+++		}
+++		UNLOCK;
+++		wrapEntry->release();
+++	}
+++
+++	RLOCK;
+++
++ 	if (where->iter) {
++ 		next = (IORegistryEntry *) where->iter->getNextObject();
++ 
++@@ -2528,6 +2570,11 @@ IORegistryIterator::getNextObjectRecursive( void )
++ 	} while ((NULL == next) && exitEntry());
++ 
++ 	if (next) {
+++#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
+++		if (native_rosv_skip_recursive_enter( root, next )) {
+++			return next;
+++		}
+++#endif
++ 		if (NULL == done) {
++ 			done = OSOrderedSet::withCapacity( 10 );
++ 		}
 +diff --git a/iokit/Kernel/IOUserClient.cpp b/iokit/Kernel/IOUserClient.cpp
++index 0d9c70a..2853d1e 100644
 +--- a/iokit/Kernel/IOUserClient.cpp
 ++++ b/iokit/Kernel/IOUserClient.cpp
-+@@ -2729,25 +2729,86 @@
++@@ -2728,6 +2728,66 @@ is_io_service_match_property_table_bin(
++ 	return internal_io_service_match_property_table(service, matching, matchingCnt, matches);
 + }
 + 
 ++#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
@@ -700,20 +791,7 @@ index 0894bea..a85dbf3 100644
 + static kern_return_t
 + internal_io_service_get_matching_services(
 + 	mach_port_t main_port,
-+ 	const char * matching,
-+ 	mach_msg_type_number_t matching_size,
-+ 	io_iterator_t *existing )
-+ {
-+ 	kern_return_t       kr;
-+ 	OSObject *          obj;
-+ 	OSDictionary *      dict;
-+ 
-+ 	if (main_port != main_device_port) {
-+ 		return kIOReturnNotPrivileged;
-+ 	}
-+ 
-+ 	assert(matching_size);
-+ 	obj = OSUnserializeXML(matching, matching_size);
++@@ -2748,6 +2808,7 @@ internal_io_service_get_matching_services(
 + 
 + 	if ((dict = OSDynamicCast( OSDictionary, obj))) {
 + 		IOTaskRegistryCompatibilityMatching(current_task(), dict);
@@ -721,9 +799,7 @@ index 0894bea..a85dbf3 100644
 + 		*existing = IOUserIterator::withIterator(IOService::getMatchingServices( dict ));
 + 		kr = kIOReturnSuccess;
 + 	} else {
-+@@ -2829,8 +2890,9 @@
-+ 	assert(matching_size);
-+ 	obj = OSUnserializeXML(matching, matching_size);
++@@ -2831,6 +2892,7 @@ internal_io_service_get_matching_service(
 + 
 + 	if ((dict = OSDynamicCast( OSDictionary, obj))) {
 + 		IOTaskRegistryCompatibilityMatching(current_task(), dict);
@@ -731,13 +807,10 @@ index 0894bea..a85dbf3 100644
 + 		*service = IOService::copyMatchingService( dict );
 + 		kr = *service ? kIOReturnSuccess : kIOReturnNotFound;
 + 	} else {
-+@@ -3645,15 +3707,311 @@
-+ 	*entry_id = entry->getRegistryEntryID();
++@@ -3648,6 +3710,378 @@ is_io_registry_entry_get_registry_entry_id(
++ }
 + 
-+ 	return kIOReturnSuccess;
-++}
-++
-++
++ 
 ++#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
 ++extern "C" bool native_union_get_paired_bsd_names(char *sys_buf, size_t sys_len,
 ++    char *data_buf, size_t data_len);
@@ -746,7 +819,7 @@ index 0894bea..a85dbf3 100644
 ++native_rosv_volgroup_excluded_proc(void)
 ++{
 ++	proc_t p = current_proc();
-++	if (!p) {
+++	if (!p || proc_pid(p) == 0) {
 ++		return true;
 ++	}
 ++	const char *name = proc_best_name(p);
@@ -759,6 +832,28 @@ index 0894bea..a85dbf3 100644
 ++	       strcmp(name, "apfsd") == 0 ||
 ++	       strcmp(name, "APFSUserAgent") == 0 ||
 ++	       strcmp(name, "Disk Utility") == 0;
+++}
+++
+++static bool
+++native_rosv_is_empty_whole_io_media(IORegistryEntry *entry)
+++{
+++	if (!entry || !entry->metaCast("IOMedia")) {
+++		return false;
+++	}
+++	OSObject *wholeObj = entry->copyProperty("Whole");
+++	OSObject *contentObj = entry->copyProperty("Content");
+++	OSBoolean *wholeBool = OSDynamicCast(OSBoolean, wholeObj);
+++	OSString *contentStr = OSDynamicCast(OSString, contentObj);
+++	bool whole = (wholeBool != NULL && wholeBool->getValue());
+++	bool empty = (contentStr != NULL && contentStr->getCStringNoCopy() != NULL &&
+++	    contentStr->getCStringNoCopy()[0] == '\0');
+++	if (wholeObj) {
+++		wholeObj->release();
+++	}
+++	if (contentObj) {
+++		contentObj->release();
+++	}
+++	return whole && empty;
 ++}
 ++
 ++static bool
@@ -808,6 +903,37 @@ index 0894bea..a85dbf3 100644
 ++}
 ++
 ++static bool
+++native_rosv_entry_is_system_phys_store(IORegistryEntry *entry)
+++{
+++	if (!entry || !native_rosv_is_empty_whole_io_media(entry)) {
+++		return false;
+++	}
+++	char sys_bsd[32], data_bsd[32];
+++	if (!native_union_get_paired_bsd_names(sys_bsd, sizeof(sys_bsd),
+++	    data_bsd, sizeof(data_bsd))) {
+++		return false;
+++	}
+++	IORegistryEntry *cur = native_rosv_find_volume_by_bsd(sys_bsd);
+++	if (!cur) {
+++		return false;
+++	}
+++	bool found = false;
+++	for (int depth = 0; cur != NULL && depth < 16; depth++) {
+++		if (cur == entry) {
+++			found = true;
+++			break;
+++		}
+++		IORegistryEntry *parent = cur->copyParentEntry(gIOServicePlane);
+++		cur->release();
+++		cur = parent;
+++	}
+++	if (cur) {
+++		cur->release();
+++	}
+++	return found;
+++}
+++
+++static bool
 ++native_rosv_real_volgroup_uuid(IORegistryEntry *entry)
 ++{
 ++	OSObject *vgObj = entry->copyProperty("VolGroupUUID");
@@ -827,8 +953,8 @@ index 0894bea..a85dbf3 100644
 ++	}
 ++	vgObj->release();
 ++	return nonzero;
-+ }
-+ 
+++}
+++
 ++static bool
 ++native_rosv_uuid_object_nonzero(OSObject *obj)
 ++{
@@ -862,11 +988,21 @@ index 0894bea..a85dbf3 100644
 ++	data_entry->release();
 ++	return vgObj;
 ++}
-+ 
-+ static OSObject *
+++
+++static OSObject *
 ++native_rosv_copy_property(IORegistryEntry *entry, const char *name)
 ++{
-++	if (!entry || !name || (name[0] != 'R' && name[0] != 'V')) {
+++	if (!entry || !name) {
+++		return NULL;
+++	}
+++	if (strcmp(name, "Base") == 0) {
+++		if (native_rosv_volgroup_excluded_proc() ||
+++		    !native_rosv_entry_is_system_phys_store(entry)) {
+++			return NULL;
+++		}
+++		return OSNumber::withNumber(0ULL, 32);
+++	}
+++	if (name[0] != 'R' && name[0] != 'V') {
 ++		return NULL;
 ++	}
 ++	bool want_role_val = (strcmp(name, "RoleValue") == 0);
@@ -961,18 +1097,23 @@ index 0894bea..a85dbf3 100644
 ++	}
 ++}
 ++
-++static OSIterator *
+++OSIterator *
 ++native_rosv_wrap_child_iterator(IORegistryEntry *entry,
-++    const IORegistryPlane *plane, OSIterator *iter)
+++    const IORegistryPlane *plane, OSIterator *iter, bool include_self)
 ++{
 ++	if (!iter || !entry || plane != gIOServicePlane ||
-++	    !entry->metaCast("AppleAPFSContainer") ||
 ++	    native_rosv_volgroup_excluded_proc()) {
 ++		return iter;
 ++	}
+++	bool is_container = (entry->metaCast("AppleAPFSContainer") != NULL);
+++	bool is_system_store = (include_self &&
+++	    native_rosv_entry_is_system_phys_store(entry));
+++	if (!is_container && !is_system_store) {
+++		return iter;
+++	}
 ++	char sys_bsd[32], data_bsd[32];
-++	if (!native_union_get_paired_bsd_names(sys_bsd, sizeof(sys_bsd),
-++	    data_bsd, sizeof(data_bsd))) {
+++	if (is_container && !native_union_get_paired_bsd_names(sys_bsd,
+++	    sizeof(sys_bsd), data_bsd, sizeof(data_bsd))) {
 ++		return iter;
 ++	}
 ++	OSArray *children = OSArray::withCapacity(4);
@@ -988,6 +1129,9 @@ index 0894bea..a85dbf3 100644
 ++			copy_ok = false;
 ++			break;
 ++		}
+++		if (!is_container) {
+++			continue;
+++		}
 ++		IORegistryEntry *child = OSDynamicCast(IORegistryEntry, obj);
 ++		if (!child || !child->metaCast("AppleAPFSVolume")) {
 ++			continue;
@@ -998,19 +1142,21 @@ index 0894bea..a85dbf3 100644
 ++			has_data = true;
 ++		}
 ++	}
-++	if (!copy_ok || has_sys == has_data) {
-++		children->release();
-++		iter->reset();
-++		return iter;
+++	bool appended = false;
+++	if (copy_ok) {
+++		if (is_container) {
+++			if (has_sys != has_data) {
+++				IORegistryEntry *peer = native_rosv_find_volume_by_bsd(
+++				    has_sys ? data_bsd : sys_bsd);
+++				if (peer) {
+++					appended = children->setObject(peer);
+++					peer->release();
+++				}
+++			}
+++		} else if (is_system_store) {
+++			appended = children->setObject(entry);
+++		}
 ++	}
-++	IORegistryEntry *peer = native_rosv_find_volume_by_bsd(has_sys ? data_bsd : sys_bsd);
-++	if (!peer) {
-++		children->release();
-++		iter->reset();
-++		return iter;
-++	}
-++	bool appended = children->setObject(peer);
-++	peer->release();
 ++	if (!appended) {
 ++		children->release();
 ++		iter->reset();
@@ -1025,25 +1171,36 @@ index 0894bea..a85dbf3 100644
 ++	iter->release();
 ++	return wrapped;
 ++}
+++
+++bool
+++native_rosv_skip_recursive_enter(IORegistryEntry *root, IORegistryEntry *next)
+++{
+++	if (!root || !next || root != next ||
+++	    native_rosv_volgroup_excluded_proc()) {
+++		return false;
+++	}
+++	return native_rosv_is_empty_whole_io_media(next);
+++}
 ++#endif /* defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX */
 ++
-++static OSObject *
++ static OSObject *
 + IOCopyPropertyCompatible(IORegistryEntry * regEntry, const char * name)
 + {
-+ 	OSObject     * obj;
++@@ -3655,6 +4089,13 @@ IOCopyPropertyCompatible(IORegistryEntry * regEntry, const char * name)
 + 	OSObject     * compatProperties;
 + 	OSDictionary * props;
-++
++ 
 ++#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
 ++	obj = native_rosv_copy_property(regEntry, name);
 ++	if (obj) {
 ++		return obj;
 ++	}
 ++#endif
-+ 
+++
 + 	obj = regEntry->copyProperty(name);
 + 	if (obj) {
-+@@ -3820,6 +4178,10 @@
++ 		return obj;
++@@ -3820,6 +4261,10 @@ is_io_registry_entry_get_property_recursively(
 + 	}
 + #endif
 + 
@@ -1054,7 +1211,7 @@ index 0894bea..a85dbf3 100644
 + 	obj = entry->copyProperty( property_name,
 + 	    IORegistryEntry::getPlane( plane ), options );
 + 	if (!obj) {
-+@@ -3940,14 +4302,34 @@
++@@ -3940,14 +4385,34 @@ is_io_registry_entry_get_properties_bin_buf(
 + 			dict->removeObject(gIOUserServicePropertiesKey);
 + 			dict->removeObject(gIOCompatibilityPropertiesKey);
 + 			dict->merge(OSDynamicCast(OSDictionary, compatProperties));
@@ -1091,14 +1248,14 @@ index 0894bea..a85dbf3 100644
 + 	}
 + 
 + 	if (kIOReturnSuccess == err) {
-+@@ -4228,8 +4610,15 @@
++@@ -4228,8 +4693,15 @@ is_io_registry_entry_get_child_iterator(
 + {
 + 	CHECK( IORegistryEntry, registry_entry, entry );
 + 
 ++#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
 ++	const IORegistryPlane * regPlane = IORegistryEntry::getPlane( plane );
 ++	OSIterator * iter = entry->getChildIterator( regPlane );
-++	iter = native_rosv_wrap_child_iterator( entry, regPlane, iter );
+++	iter = native_rosv_wrap_child_iterator( entry, regPlane, iter, false );
 ++	*iterator = IOUserIterator::withIterator( iter );
 ++#else
 + 	*iterator = IOUserIterator::withIterator(entry->getChildIterator(
@@ -1140,7 +1297,7 @@ index 0894bea..a85dbf3 100644
  + */
  +static IOService *
  +native_copy_apfs_volume(const char *mntfrom)
-@@ -503,30 +1409,7 @@ index 2b49e3c..2ee3c7a 100644
+@@ -503,30 +1566,7 @@ index 2b49e3c..2ee3c7a 100644
  +	return found;
  +}
  +
@@ -1171,7 +1328,7 @@ index 0894bea..a85dbf3 100644
  +
  +extern "C" void
  +native_owner_macos_data_device_internal(const char *data_mntfrom)
-@@ -567,54 +1450,4 @@ index 2b49e3c..2ee3c7a 100644
+@@ -567,54 +1607,4 @@ index 2b49e3c..2ee3c7a 100644
  +	}
  +	vol->release();
  +}
