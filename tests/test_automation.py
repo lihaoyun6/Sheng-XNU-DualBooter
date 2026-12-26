@@ -889,18 +889,24 @@ diff --git a/package/ShengLed.cpp b/package/ShengLed.cpp
             "diff --git a/tests/cam_isp_host.c b/tests/cam_isp_host.c",
             "bMatrixCoefficients = BT.709",
             "kConfigDesc[off + 5] == 1",
-            "+    kAeTarget = 88,",
-            "+    kAeMaxGain = 16 * 256,",
-            "+    kAwbStrengthNum = 3,",
-            "+    kSaturationNum = 5,",
-            "+    kContrastNum = 17,",
+            "+    kAeTarget10 = kAeTarget8 * 4,",
+            "+    kAeMaxGain = 10 * 256,",
+            "+    kSaturationNum = 3,",
+            "+    kContrastNum = 9,",
+            "+    kBlackLevel10 = 64,",
             "const uint32_t w = (dx >= -10 && dx <= 10 && dy >= -6 && dy <= 6) ? 3U :",
-            "*out_gain_r = blend_gain(gain_g, neutral_r, kAwbStrengthNum, kAwbStrengthDen);",
+            "+            if (p00 >= kClipLevel10 || p01 >= kClipLevel10 ||",
+            "+static void denoise_luma_plane(uint8_t *plane, uint32_t w, uint32_t h,",
+            "+static void denoise_chroma_pairs(uint8_t *plane, uint32_t pairs, uint32_t rows,",
             "47 * r0p + 157 * g0p + 16 * b0p",
             "chroma_map((-26 * r8 - 87 * g8 + 112 * b8 + 128) >> 8)",
-            "Low-light neutral gray (~4 after black level) is exposed to a brighter midtone with neutral chroma.",
+            "Dim neutral gray (24 after black level) is exposed to a usable midtone with neutral chroma.",
+            "Green-biased sensor response is neutralised by full gray-world AWB (no residual green cast).",
+            "assert(max_delta <= 5);",
         ):
             self.assertIn(marker, text)
+        self.assertNotIn("blend_gain", text)
+        self.assertNotIn("kAwbStrengthNum", text)
         for expected in ("package/ShengUvcProto.h", "package/tests/sheng_uvc_host.cpp"):
             self.assertIn(Path(expected), camera_color_patches.DEVICE_FILES)
         for expected in ("include/QcomCamIsp.h", "src/QcomCamIsp.c", "tests/cam_isp_host.c"):

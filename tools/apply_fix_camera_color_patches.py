@@ -5,9 +5,10 @@ The patches span two repositories:
   * UniXNU-sheng device package: declare the UVC VS_COLORFORMAT matrix as
     BT.709 (matching what macOS actually reports and what the ISP emits).
   * UniXNU-sheng/drivers/QcomCamera: improve the shared RAW10->YUY2 ISP with
-    center-weighted metering, a brighter auto-exposure target and higher gain
-    ceiling, softened gray-world white balance, mild contrast, BT.709 limited
-    range conversion, and a 1.25x chroma saturation boost.
+    10-bit precision, center-weighted metering, a moderate auto-exposure target
+    and gain cap, full gray-world white balance, BT.709 limited-range
+    conversion, 1.125x contrast, a 1.5x chroma saturation boost, and
+    gain-adaptive luma/chroma denoising.
 """
 from __future__ import annotations
 
