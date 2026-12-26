@@ -25,6 +25,7 @@ import apply_fix_camera_color_patches as camera_color_patches  # noqa: E402
 import apply_fix_audio_hal_split_patches as audio_hal_patches  # noqa: E402
 import apply_fix_orientation_sns_patches as orientation_patches  # noqa: E402
 import apply_fix_display_rotation_patches as display_rotation_patches  # noqa: E402
+import apply_fix_touchid_patches as touchid_patches  # noqa: E402
 import patch_unixnu_sheng as patch  # noqa: E402
 
 # Representative of the latest UniXNU-sheng board.toml layout: the top-level
@@ -111,6 +112,9 @@ class PatchUnixnuShengTests(unittest.TestCase):
         powerlog_patcher = mock.patch.object(powerlog_patches, "main", return_value=0)
         self._powerlog_patch_main = powerlog_patcher.start()
         self.addCleanup(powerlog_patcher.stop)
+        touchid_patcher = mock.patch.object(touchid_patches, "main", return_value=0)
+        self._touchid_patch_main = touchid_patcher.start()
+        self.addCleanup(touchid_patcher.stop)
         lock_device_patcher = mock.patch.object(lock_patches, "apply_device_patch", return_value="applied")
         self._lock_device_patch = lock_device_patcher.start()
         self.addCleanup(lock_device_patcher.stop)
@@ -1212,6 +1216,87 @@ diff --git a/package/BootWatchdogPolicy.c b/package/BootWatchdogPolicy.c
             )
             with self.assertRaises(watchdog_patches.PatchError):
                 watchdog_patches.apply_patch(repo, mini, (Path("package/Missing.c"),))
+
+    def test_touchid_patches_wired_and_apply_idempotently(self) -> None:
+        for name in (
+            "sheng_biometricd.m",
+            "sheng_fpc_bridge.c",
+            "sheng_fpc_bridge.h",
+            "sheng_auth_private.h",
+            "sheng_auth_alignment.h",
+            "sheng_auth_policy.h",
+            "stubs/BiometricKit.framework/BiometricKit.tbd",
+            "stubs/BiometricSupport.framework/BiometricSupport.tbd",
+            "unixnu-build-boot-runtime-touchid.patch",
+            "unixnu-sheng-build-fingerprint-app-touchid.patch",
+            "unixnu-sheng-fingerprint-probe-mesa.patch",
+            "unixnu-check-fingerprint-runtime-host-touchid.patch",
+            "unixnu-sheng-fingerprint-ctl-bio-unlock.patch",
+            "applekeystorestate-bio-unlock.patch",
+        ):
+            self.assertTrue((ROOT / "patches/fix-touchid" / name).is_file(), name)
+        patch_tool = (ROOT / "tools/patch_unixnu_sheng.py").read_text()
+        self.assertIn('touchid_patches.main([str(device_dir), "--unixnu", str(unixnu_dir)])', patch_tool)
+        boot_patch = (ROOT / "patches/fix-touchid/unixnu-build-boot-runtime-touchid.patch").read_text()
+        self.assertIn("ProgramArguments", boot_patch)
+        self.assertIn("fingerprint-launchd-cache", boot_patch)
+        self.assertIn("/private/var/ngpu/fingerprint/sheng-biometricd", boot_patch)
+        probe_patch = (ROOT / "patches/fix-touchid/unixnu-sheng-fingerprint-probe-mesa.patch").read_text()
+        self.assertIn("sheng_fingerprint_publish_mesa_node", probe_patch)
+        self.assertIn('setName("mesa", gIODTPlane)', probe_patch)
+        builder_patch = (ROOT / "patches/fix-touchid/unixnu-sheng-build-fingerprint-app-touchid.patch").read_text()
+        self.assertIn("sheng-biometricd", builder_patch)
+        self.assertIn("'-framework','BiometricSupport'", builder_patch.replace('"', "'"))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            device = Path(tmp) / "device"
+            (device / "scripts/fp").mkdir(parents=True)
+            written = touchid_patches.copy_device_files(device, "sheng_biometricd")
+            self.assertEqual(len(written), len(touchid_patches.DEVICE_FILES))
+            self.assertEqual(touchid_patches.copy_device_files(device, "sheng_biometricd"), [])
+            self.assertTrue((device / "scripts/fp/sheng_biometricd.m").is_file())
+            # apply_patch idempotence on a toy repo/patch.
+            repo = Path(tmp) / "repo"
+            repo.mkdir()
+            (repo / "file.txt").write_text("one\ntwo\n")
+            subprocess.run(["git", "-C", str(repo), "init", "-q"], check=True)
+            mini = Path(tmp) / "mini.patch"
+            mini.write_text(
+                "diff --git a/file.txt b/file.txt\n--- a/file.txt\n+++ b/file.txt\n"
+                "@@ -1,2 +1,2 @@\n one\n-two\n+two-patched\n"
+            )
+            self.assertEqual(touchid_patches.apply_patch(repo, mini, (Path("file.txt"),)), "applied")
+            self.assertEqual(touchid_patches.apply_patch(repo, mini, (Path("file.txt"),)), "already applied")
+            self.assertEqual((repo / "file.txt").read_text(), "one\ntwo-patched\n")
+
+        # Compile and exercise the pure alignment/policy headers on the host.
+        with tempfile.TemporaryDirectory() as tmp2:
+            self._run_touchid_header_test(Path(tmp2))
+
+    def _run_touchid_header_test(self, tmp: Path) -> None:
+        csrc = Path(tmp) / "align_policy_test.c"
+        csrc.write_text(
+            '#include "sheng_auth_alignment.h"\n'
+            '#include "sheng_auth_policy.h"\n'
+            '#include <assert.h>\n'
+            'int main(void) {\n'
+            '  uint8_t p[SHENG_ALIGN_BYTES];\n'
+            '  sheng_align_build(p, 3, false);\n'
+            '  assert(p[0] == (SHENG_ALIGN_BYTES & 0xff) && p[1] == (SHENG_ALIGN_BYTES >> 8));\n'
+            '  assert(p[4] == 3 && p[6] == 2);\n'
+            '  assert(sheng_sks_lockout_state(false, 0, 0, false, true, true) == SHENG_SKS_UNAVAILABLE);\n'
+            '  assert(sheng_sks_lockout_state(true, SHENG_AKS_FLAG_BEEN_UNLOCKED, 0, false, true, true) == (SHENG_SKS_UNLOCK_AVAILABLE | SHENG_SKS_APPLE_PAY));\n'
+            '  assert(sheng_sks_lockout_state(true, SHENG_AKS_FLAG_BEEN_UNLOCKED, 60, false, true, true) == SHENG_SKS_PASSCODE_LOCKOUT);\n'
+            '  return 0;\n'
+            '}\n'
+        )
+        exe = Path(tmp) / "align_policy_test"
+        subprocess.run(
+            ["xcrun", "clang", "-Wall", "-Wextra", "-Werror", "-I",
+             str(ROOT / "patches/fix-touchid"), str(csrc), "-o", str(exe)],
+            check=True,
+        )
+        subprocess.run([str(exe)], check=True)
 
     def test_vroot_table_hash_matches_manifest_format(self) -> None:
         sys.path.insert(0, str(ROOT / "tools"))

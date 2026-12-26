@@ -1,0 +1,52 @@
+diff --git a/scripts/build-boot-runtime.py b/scripts/build-boot-runtime.py
+--- a/scripts/build-boot-runtime.py
++++ b/scripts/build-boot-runtime.py
+@@ -239,7 +239,7 @@
+             raise ValueError(f'launchd environment values for {label} must be strings')
+         matches[0].setdefault('EnvironmentVariables', {}).update(environment)
+     fields = {'UserName': str, 'EnableTransactions': bool, 'EnablePressuredExit': bool,
+-              'ThrottleInterval': int}
++              'ThrottleInterval': int, 'ProgramArguments': list}
+     for label, changes in (job_overrides or {}).items():
+         matches = [jobs[key] for key, job in original['LaunchDaemons'].items() if job.get('Label') == label]
+         if len(matches) != 1:
+@@ -251,6 +251,8 @@
+                 raise ValueError(f'invalid {key} for OS launchd job {label}')
+             if key == 'UserName' and not re.fullmatch('[a-z_][a-z0-9_-]*', value):
+                 raise ValueError('invalid launchd user for ' + label)
++            if key == 'ProgramArguments' and (not value or not all(isinstance(arg, str) and arg for arg in value)):
++                raise ValueError('invalid launchd ProgramArguments for ' + label)
+         matches[0].update(changes)
+     destination.parent.mkdir(parents=True, exist_ok=True)
+     # This dictionary is consumed by launchd's private cached-plist parser.
+@@ -443,9 +445,29 @@
+     if not plist_candidates:
+         raise ValueError('fingerprint runtime builder produced no LaunchDaemon plist')
+     shutil.copy2(plist_candidates[0], jobs)
++    # sheng Touch ID: macOS 27.3 biometrickitd does not load libBKDM%lu plugins, so
++    # the stock com.apple.biometrickitd LaunchDaemon is pointed at sheng-biometricd
++    # through the owner launchd cache overlay (/private/var/ngpu/xpc over
++    # /System/Library/xpc) while keeping its MachServices and launch events.
++    extra_args = []
++    os_image = request.get('os_image')
++    if os_image and Path(os_image).is_file():
++        empty_daemons = work / 'fingerprint-empty-daemons'
++        empty_daemons.mkdir()
++        cache_work = work / 'fingerprint-launchd-cache'
++        cache_work.mkdir()
++        cache = work / 'fingerprint-xpc/launchd.plist'
++        with os_mount(os_image, cache_work) as mount:
++            cache_report = merge_launchd_cache(mount / 'System/Library/xpc/launchd.plist',
++                empty_daemons, cache, None,
++                {'com.apple.biometrickitd': {
++                    'ProgramArguments': ['/private/var/ngpu/fingerprint/sheng-biometricd']}})
++        cache_report.update(sign_launchd_cache(cache, pagesize=int(os.environ.get('UNIXNU_PAGE_SIZE', '16384'))))
++        (out / 'touchid-launchd-cache.json').write_text(json.dumps(cache_report, indent=2) + '\n')
++        extra_args = ['xpc', cache.parent]
+     candidate = work / 'fingerprint-addon.bin'
+     script('addon-add-dir.py', addon, candidate, 'fingerprint', fingerprint,
+-           'Library/LaunchDaemons', jobs, 'firmware', firmware / 'firmware')
++           'Library/LaunchDaemons', jobs, *extra_args, 'firmware', firmware / 'firmware')
+     addon = out / 'fingerprint-addon.bin'
+     candidate.replace(addon)
+     return addon

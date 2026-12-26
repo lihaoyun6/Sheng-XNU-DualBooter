@@ -194,3 +194,42 @@ K90 侧见第 2 节链接。
 - **发布 `/arm-io/mesa` 节点**：在 sheng 内核设备树注册表中创建带 `name` 属性的 `/arm-io/mesa` 节点（不发布 `mesaType`），让 MobileGestalt `HasMesa` / `touch-id` 返回真并让 System Settings 出现 Touch ID 入口。
 - **KeyStore 生物解锁（阶段 4）**：在 `AppleKeyStoreState` 增加 `sls = 7`（`BioUnlocked`）、`ss |= 0x10` 一次性生物解锁令牌及空口令 `aks_unlock_device` 消费逻辑；由 `sheng-biometricd` 在 `forUnlock` 匹配成功后通过受控内核通道触发。
 - **FPC 桥接（阶段 2）**：优先直接在 `sheng-biometricd` 内通过 `org.unixnu.fingerprint` 实现 enroll/identify/DB 封装，并沿用现有 `/var/run/sheng-fp-operation.lock` 与每启动一次 `BIO_INIT` receipt，不破坏现有 `Xiaomi Fingerprint.app` 与 sudo 指纹。
+
+
+## 9. 阶段 2/3/4 实现进展（2026-12-27，touchid 分支）
+
+已按修订方案落地，全部通过离线/宿主验证，尚待重新编译刷机后真机验收：
+
+### 9.1 打包与内核接入（`tools/apply_fix_touchid_patches.py`）
+
+- `scripts/fp/sheng-biometricd`：独立守护进程，链接 `BiometricSupport.framework` / `BiometricKit.framework`（`.tbd` 桩），子类化 `BiometricKitXPCServer`，注册 `com.apple.biometrickitd` Mach 服务。
+- `unixnu-build-boot-runtime-touchid.patch`：扩展 `merge_launchd_cache` 支持 `ProgramArguments` 覆盖；在 owner addon 中生成合并后的 `xpc/launchd.plist`（detached 签名并由 owner trust cache 收录），把系统原 `com.apple.biometrickitd` 任务的 ProgramArguments 指向 `/private/var/ngpu/fingerprint/sheng-biometricd`，保留原 MachServices 与启动事件。系统原 `biometrickitd` 不再运行。
+- `unixnu-sheng-build-fingerprint-app-touchid.patch`：`build-fingerprint-app.py` 编译并签名 `sheng-biometricd`（ad-hoc、`UNIXNU_PAGE_SIZE`、随指纹 addon 进入 trust cache）。
+- `unixnu-sheng-fingerprint-probe-mesa.patch`：`FingerprintProbe.cpp` 在 `sheng_fingerprint_probe()` 中发布 `/arm-io/mesa` 节点（仅 `name = "mesa"`，不设 `mesaType`），使 MobileGestalt `HasMesa` / `touch-id` 生效并让 System Settings 出现 Touch ID 入口。
+- `unixnu-sheng-fingerprint-ctl-bio-unlock.patch` + `applekeystorestate-bio-unlock.patch`：见 9.3。
+
+### 9.2 FPC 桥接与 BiometricKit 服务（阶段 2/3）
+
+- `scripts/fp/sheng_fpc_bridge.{h,c}`：通过现有 `org.unixnu.fingerprint` 内核控制通道封装 FPC1020 TA 操作（BIO_INIT、加密 DB 加载/保存、SET_ACTIVE_GID、KeyMint Gatekeeper HAT 供给、传感器等待/采集、录入步进/完成、匹配/自适应更新、模板列表/删除、触发 AKS 生物解锁）。沿用现有 `/var/run/sheng-fp-operation.lock` 与每启动一次 `BIO_INIT` receipt，与 `Xiaomi Fingerprint.app`/sudo 指纹共享同一 TA 模板库（`/var/db/sheng-fp/db.bin`），不破坏 Android 侧数据。
+- `scripts/fp/sheng_biometricd.m`：实现身份目录（catalog 存放在 `/private/var/db/sheng-touchid/catacomb`，启动时自动收养 TA 中已有的 FPC 模板）、录入进度/对齐包（3060 字节节点拓扑）、匹配/失败计数/锁态查询（IOKit AppleKeyStore selector 7/17 DER 解析）、保护配置持久化等。真机上已确认进程初始化、BIO_INIT receipt、TA 模板列表读取成功（非注册测试时已运行通过）。
+- 录入失败回调、取消竞争、超时与释放检测均以串行 `_hwQueue` + 可重入会话锁实现。
+
+### 9.3 KeyStore 生物解锁（阶段 4 最小实现）
+
+- `NativeKeyStoreKeybag.h`：首次密码解锁/首次设置密码后在内核内存缓存软件主密钥 `bioMasterKey_`（模拟 SEP 持有的生物解锁密钥；仅软件信任，重启即失效）；新增 `canBioUnlock()` 与 `unlockWithBioMaster()`，在锁定后无需密码即可重新解包类密钥。
+- `NativeKeyStoreEvents.cpp`：新增导出 `native_aks_bio_unlocked()`；成功后在 30 秒窗口内将 selector 17/35 的 `sls` 报为 `7`（BioUnlocked）、`ss |= 0x10`（mesa token），selector 7 同步置 `0x10`；`aks_unlock_device(0, NULL, 0)` 空口令消费该状态并清除软锁标志；锁定/密码解锁/重置会清除或失效该令牌。
+- `FingerprintProbe.cpp` 新增 `setsockopt(SHENG_FP_CTL_BIO_UNLOCKED)`（root-only 控制通道）调用 `native_aks_bio_unlocked()`；守护进程仅在 `forUnlock` 真实匹配成功且允许后触发，并在 `BKMatchDetailUnlocked` 中返回 YES。
+
+### 9.4 已完成的离线验证
+
+- `python3 tests/test_automation.py`：23 项全部通过（含 Touch ID 补丁接线/幂等、对齐包与策略纯 C 测试）。
+- `xcrun clang ... sheng_biometricd.m sheng_fpc_bridge.c` 编译通过；`UNIXNU_PAGE_SIZE=16384 python3 scripts/build-fingerprint-app.py` 构建并签名通过。
+- 在现有构建请求上实际运行 `build_fingerprint_runtime`：生成含 `xpc/launchd.plist`、签名与 `fingerprint/sheng-biometricd` 的 addon，合并缓存中 `com.apple.biometrickitd` 的 ProgramArguments 已指向新守护进程。
+- `AppleKeyStoreState` 宿主测试 `test_closed_boundary.py`、`test_keybag_crypto.py` 全部通过；额外临时宿主测试验证了 `unlockWithBioMaster()` 在锁定后恢复类 A 密钥。
+
+### 9.5 待真机验证（需要重新编译刷机）
+
+1. 刷入新 boot 后运行 `/Users/apple/Desktop/编译双启动镜像.command` 生成并刷入：确认 `/private/var/ngpu/xpc/launchd.plist` 与签名生效，`pgrep biometrickitd` 不再出现原版进程，`com.apple.biometrickitd` 由 `sheng-biometricd` 提供；`ioreg -p IODeviceTree -l | grep -A3 mesa` 可见 `/arm-io/mesa`。
+2. 打开 System Settings → Touch ID & Password，确认出现 Touch ID 入口，尝试录入（需手指多次按压/抬起侧边传感器）、重命名、删除，观察 `log show --predicate 'process == "sheng-biometricd"'` 和 `/var/log/sheng-touchid.log`。
+3. 用 `sheng-fp-cli identify` 交叉验证 Touch ID 录入的模板可被现有 TA/Gatekeeper 身份体系识别；再验证锁屏 Touch ID 解锁（观察 `sysctl kern.unixnu_aks_diag` 的 selector 9/17 返回与 sls=7 是否触发）。
+4. 已知待适配风险：`BiometricKitXPCServer` 在 macOS 27.3 的 `performGetBiometrickitdInfoCommand:` 结构体布局沿用 K90/iOS 推测，若 System Settings 报错需真机日志校正；`BKMatchDetailCredentialSet/ACM` 尚未实现；Keychain 生物 ACL、第三方应用 LAContext 需后续验证。

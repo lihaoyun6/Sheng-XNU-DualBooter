@@ -1,0 +1,11 @@
+diff --git a/package/ShengFingerprint.h b/package/ShengFingerprint.h
+--- a/package/ShengFingerprint.h
++++ b/package/ShengFingerprint.h
+@@ -64,6 +64,7 @@
+ #define SHENG_FP_CTL_RESET          2
+ #define SHENG_FP_CTL_LOAD_KM        3
+ #define SHENG_FP_CTL_SELECT_TA      4
++#define SHENG_FP_CTL_BIO_UNLOCKED   5
+ #define SHENG_FP_TA_SEL_FPC         0u
+ #define SHENG_FP_TA_SEL_KM          1u
+ #define SHENG_FP_CTL_MIN_CMD_BYTES  4u

@@ -33,6 +33,7 @@ import apply_fix_camera_color_patches as camera_color_patches
 import apply_fix_audio_hal_split_patches as audio_hal_patches
 import apply_fix_orientation_sns_patches as orientation_sns_patches
 import apply_fix_display_rotation_patches as display_rotation_patches
+import apply_fix_touchid_patches as touchid_patches
 
 MIB = 1 << 20
 GIB = 1 << 30
@@ -239,6 +240,10 @@ def apply_patch(device_dir: Path, partition_gib: int, data_gib: int | None = Non
     # Merge the boot launch policy into disabled.plist instead of overwriting it.
     if watchdog_patches.main([str(device_dir)]) != 0:
         raise PatchError("failed to apply fix-watchdog-policy patches")
+
+    # Apply the sheng Touch ID daemon, launchd-cache redirect and /arm-io/mesa node patches.
+    if touchid_patches.main([str(device_dir), "--unixnu", str(unixnu_dir)]) != 0:
+        raise PatchError("failed to apply fix-touchid patches")
 
     # Apply the v1 cross-container APFS volume-group XNU patch to UniXNU.
     if storage_patches.main([str(device_dir), "--unixnu", str(unixnu_dir)]) != 0:
