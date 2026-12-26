@@ -14,6 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 
 import apply_fix_battery_stats_patches as battery_patches  # noqa: E402
+import apply_fix_watchdog_policy_patches as watchdog_patches  # noqa: E402
 import apply_fix_lock_state_patches as lock_patches  # noqa: E402
 import apply_fix_storage_group_patches as storage_patches  # noqa: E402
 import apply_fix_next_boot_patches as next_boot_patches  # noqa: E402
@@ -74,6 +75,9 @@ class PatchUnixnuShengTests(unittest.TestCase):
         patcher = mock.patch.object(battery_patches, "main", return_value=0)
         self._battery_patch_main = patcher.start()
         self.addCleanup(patcher.stop)
+        watchdog_patcher = mock.patch.object(watchdog_patches, "main", return_value=0)
+        self._watchdog_patch_main = watchdog_patcher.start()
+        self.addCleanup(watchdog_patcher.stop)
         storage_patcher = mock.patch.object(storage_patches, "main", return_value=0)
         self._storage_patch_main = storage_patcher.start()
         self.addCleanup(storage_patcher.stop)
@@ -149,6 +153,7 @@ class PatchUnixnuShengTests(unittest.TestCase):
             device = make_device(Path(tmp))
             patch.apply_patch(device, 128)
             self._battery_patch_main.assert_called_once_with([str(device.resolve())])
+            self._watchdog_patch_main.assert_called_once_with([str(device.resolve())])
             self._storage_patch_main.assert_called_once_with(
                 [str(device.resolve()), "--unixnu", str((Path(tmp) / "UniXNU").resolve())]
             )
@@ -708,6 +713,78 @@ diff --git a/src/nw_mainline.c b/src/nw_mainline.c
                 "already applied",
             )
             self.assertEqual((repo / "src/nw_mainline.c").read_text(), "line1\nline2-patched\n")
+
+    def test_watchdog_policy_merge_patch_wired_and_applies_idempotently(self) -> None:
+        patch_file = ROOT / "patches/fix-watchdog-policy/unixnu-sheng-watchdog-policy-merge.patch"
+        self.assertTrue(patch_file.is_file())
+        text = patch_file.read_text()
+        for marker in (
+            "diff --git a/package/BootWatchdogPolicy.c b/package/BootWatchdogPolicy.c",
+            "diff --git a/scripts/check-boot-watchdog-policy.py b/scripts/check-boot-watchdog-policy.py",
+            "static int merge_job_state(",
+            "static int merge_updates(",
+            "if((error=merge_updates(policy,sizeof(policy))))",
+            "O_RDONLY|O_NOFOLLOW",
+            "disabled.plist.policy.tmp",
+            "rename(p,&rn,&result)",
+            "existing plist: keep every unrelated override, only merge the required keys",
+            "Existing SSH enablement survives the boot policy",
+            "<key>com.openssh.sshd</key><false/>",
+        ):
+            self.assertIn(marker, text)
+        self.assertIn(Path("package/BootWatchdogPolicy.c"), watchdog_patches.EXPECTED_FILES)
+        self.assertIn(Path("scripts/check-boot-watchdog-policy.py"), watchdog_patches.EXPECTED_FILES)
+        self.assertIn(
+            "watchdog_patches.main([str(device_dir)])",
+            (ROOT / "tools/patch_unixnu_sheng.py").read_text(),
+        )
+
+        def init_repo(directory: Path, files: dict[str, str]) -> None:
+            directory.mkdir(parents=True, exist_ok=True)
+            for rel, content in files.items():
+                target = directory / rel
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(content)
+            subprocess.run(["git", "-C", str(directory), "init", "-q"], check=True)
+            subprocess.run(["git", "-C", str(directory), "add", "-A"], check=True)
+            subprocess.run(
+                ["git", "-C", str(directory), "-c", "user.name=test", "-c", "user.email=test@example.com",
+                 "commit", "-qm", "init"],
+                check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "sheng"
+            init_repo(repo, {"package/BootWatchdogPolicy.c": "line1\nline2\n"})
+            mini = Path(tmp) / "mini.patch"
+            mini.write_text(
+                """\
+diff --git a/package/BootWatchdogPolicy.c b/package/BootWatchdogPolicy.c
+--- a/package/BootWatchdogPolicy.c
++++ b/package/BootWatchdogPolicy.c
+@@ -1,2 +1,2 @@
+ line1
+-line2
++line2-patched
+"""
+            )
+            self.assertEqual(
+                watchdog_patches.apply_patch(
+                    repo, mini, (Path("package/BootWatchdogPolicy.c"),)
+                ),
+                "applied",
+            )
+            self.assertEqual(
+                watchdog_patches.apply_patch(
+                    repo, mini, (Path("package/BootWatchdogPolicy.c"),)
+                ),
+                "already applied",
+            )
+            self.assertEqual(
+                (repo / "package/BootWatchdogPolicy.c").read_text(), "line1\nline2-patched\n"
+            )
+            with self.assertRaises(watchdog_patches.PatchError):
+                watchdog_patches.apply_patch(repo, mini, (Path("package/Missing.c"),))
 
     def test_vroot_table_hash_matches_manifest_format(self) -> None:
         sys.path.insert(0, str(ROOT / "tools"))

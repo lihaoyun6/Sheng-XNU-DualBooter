@@ -23,6 +23,7 @@ import tomllib
 
 import apply_fix_lock_state_patches as lock_patches
 import apply_fix_battery_stats_patches as battery_patches
+import apply_fix_watchdog_policy_patches as watchdog_patches
 import apply_fix_storage_group_patches as storage_patches
 import apply_fix_next_boot_patches as next_boot_patches
 import apply_fix_location_patches as location_patches
@@ -206,6 +207,10 @@ def apply_patch(device_dir: Path, partition_gib: int, data_gib: int | None = Non
     # Apply the battery-fix patch to the UniXNU-sheng package before any writes.
     if battery_patches.main([str(device_dir)]) != 0:
         raise PatchError("failed to apply fix-battery-stats patches")
+
+    # Merge the boot launch policy into disabled.plist instead of overwriting it.
+    if watchdog_patches.main([str(device_dir)]) != 0:
+        raise PatchError("failed to apply fix-watchdog-policy patches")
 
     # Apply the v1 cross-container APFS volume-group XNU patch to UniXNU.
     if storage_patches.main([str(device_dir), "--unixnu", str(unixnu_dir)]) != 0:
