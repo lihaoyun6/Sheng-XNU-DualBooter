@@ -27,6 +27,7 @@ import apply_fix_watchdog_policy_patches as watchdog_patches
 import apply_fix_storage_group_patches as storage_patches
 import apply_fix_next_boot_patches as next_boot_patches
 import apply_fix_location_patches as location_patches
+import apply_fix_powerlog_after_unlock_patches as powerlog_patches
 
 MIB = 1 << 20
 GIB = 1 << 30
@@ -215,6 +216,10 @@ def apply_patch(device_dir: Path, partition_gib: int, data_gib: int | None = Non
     # Apply the v1 cross-container APFS volume-group XNU patch to UniXNU.
     if storage_patches.main([str(device_dir), "--unixnu", str(unixnu_dir)]) != 0:
         raise PatchError("failed to apply fix-storage-volume-group patches")
+
+    # Apply the boot job that restarts PerfPowerServices after keybag unlock.
+    if powerlog_patches.main([str(unixnu_dir)]) != 0:
+        raise PatchError("failed to apply fix-powerlog-after-unlock patches")
 
     # Apply the next-boot selector sysctl/bootflag patch to the device package.
     if next_boot_patches.main([str(device_dir)]) != 0:

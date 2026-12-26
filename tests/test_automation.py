@@ -19,6 +19,7 @@ import apply_fix_lock_state_patches as lock_patches  # noqa: E402
 import apply_fix_storage_group_patches as storage_patches  # noqa: E402
 import apply_fix_next_boot_patches as next_boot_patches  # noqa: E402
 import apply_fix_location_patches as location_patches  # noqa: E402
+import apply_fix_powerlog_after_unlock_patches as powerlog_patches  # noqa: E402
 import patch_unixnu_sheng as patch  # noqa: E402
 
 # Representative of the latest UniXNU-sheng board.toml layout: the top-level
@@ -87,6 +88,9 @@ class PatchUnixnuShengTests(unittest.TestCase):
         location_patcher = mock.patch.object(location_patches, "main", return_value=0)
         self._location_patch_main = location_patcher.start()
         self.addCleanup(location_patcher.stop)
+        powerlog_patcher = mock.patch.object(powerlog_patches, "main", return_value=0)
+        self._powerlog_patch_main = powerlog_patcher.start()
+        self.addCleanup(powerlog_patcher.stop)
         lock_device_patcher = mock.patch.object(lock_patches, "apply_device_patch", return_value="applied")
         self._lock_device_patch = lock_device_patcher.start()
         self.addCleanup(lock_device_patcher.stop)
@@ -157,6 +161,7 @@ class PatchUnixnuShengTests(unittest.TestCase):
             self._storage_patch_main.assert_called_once_with(
                 [str(device.resolve()), "--unixnu", str((Path(tmp) / "UniXNU").resolve())]
             )
+            self._powerlog_patch_main.assert_called_once_with([str((Path(tmp) / "UniXNU").resolve())])
             self._next_boot_patch_main.assert_called_once_with([str(device.resolve())])
             self._location_patch_main.assert_called_once_with([str(device.resolve())])
             self._lock_device_patch.assert_called_once_with(device.resolve())
@@ -174,6 +179,7 @@ class PatchUnixnuShengTests(unittest.TestCase):
             self._storage_patch_main.assert_called_once_with(
                 [str(device.resolve()), "--unixnu", str(custom.resolve())]
             )
+            self._powerlog_patch_main.assert_called_once_with([str(custom.resolve())])
 
     def test_rejects_missing_or_duplicate_root_layout_line(self) -> None:
         with self.assertRaises(patch.PatchError):
@@ -726,6 +732,69 @@ diff --git a/src/nw_mainline.c b/src/nw_mainline.c
                 "already applied",
             )
             self.assertEqual((repo / "src/nw_mainline.c").read_text(), "line1\nline2-patched\n")
+
+    def test_powerlog_after_unlock_patch_wired_and_applies_idempotently(self) -> None:
+        patch_file = ROOT / "patches/fix-powerlog-after-unlock/unixnu-desktop-powerlog-job.patch"
+        self.assertTrue(patch_file.is_file(), patch_file)
+        text = patch_file.read_text()
+        for marker in (
+            "diff --git a/scripts/build-boot-runtime.py b/scripts/build-boot-runtime.py",
+            "def powerlog_after_unlock_job():",
+            "org.unixnu.powerlog-after-unlock",
+            "CurrentPowerlog.PLSQL",
+            "(jobs / 'org.unixnu.powerlog-after-unlock.plist').write_bytes(",
+        ):
+            self.assertIn(marker, text)
+        self.assertIn(Path("scripts/build-boot-runtime.py"), powerlog_patches.EXPECTED_FILES)
+        self.assertIn(
+            "powerlog_patches.main([str(unixnu_dir)])",
+            (ROOT / "tools/patch_unixnu_sheng.py").read_text(),
+        )
+
+        def init_repo(directory: Path, files: dict[str, str]) -> None:
+            directory.mkdir(parents=True, exist_ok=True)
+            for rel, content in files.items():
+                target = directory / rel
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(content)
+            subprocess.run(["git", "-C", str(directory), "init", "-q"], check=True)
+            subprocess.run(["git", "-C", str(directory), "add", "-A"], check=True)
+            subprocess.run(
+                ["git", "-C", str(directory), "-c", "user.name=test", "-c", "user.email=test@example.com",
+                 "commit", "-qm", "init"],
+                check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "unixnu"
+            init_repo(repo, {"scripts/build-boot-runtime.py": "line1\nline2\n"})
+            mini = root / "mini.patch"
+            mini.write_text(
+                """\
+diff --git a/scripts/build-boot-runtime.py b/scripts/build-boot-runtime.py
+--- a/scripts/build-boot-runtime.py
++++ b/scripts/build-boot-runtime.py
+@@ -1,2 +1,2 @@
+ line1
+-line2
++line2-patched
+"""
+            )
+            self.assertEqual(
+                powerlog_patches.apply_patch(repo, mini, (Path("scripts/build-boot-runtime.py"),)),
+                "applied",
+            )
+            self.assertEqual(
+                powerlog_patches.apply_patch(repo, mini, (Path("scripts/build-boot-runtime.py"),)),
+                "already applied",
+            )
+            self.assertEqual(
+                (repo / "scripts/build-boot-runtime.py").read_text(),
+                "line1\nline2-patched\n",
+            )
+            with self.assertRaises(powerlog_patches.PatchError):
+                powerlog_patches.apply_patch(repo, mini, (Path("scripts/missing.py"),))
 
     def test_watchdog_policy_merge_patch_wired_and_applies_idempotently(self) -> None:
         patch_file = ROOT / "patches/fix-watchdog-policy/unixnu-sheng-watchdog-policy-merge.patch"
