@@ -28,6 +28,7 @@ CORE_FILES = (
 )
 
 DATA_SEED_TOOL = "scripts/make-macos-data-seed.py"
+SIP_DEBUG_SECTION = '["adt"."chosen"."asmb"."u64"]\n"lp-sip0" = 4\n'
 
 
 class PatchError(RuntimeError):
@@ -68,8 +69,42 @@ def apply_patch(repo: Path, patch: Path, expected_files: tuple[Path, ...]) -> st
     )
 
 
+def patch_sip_debug_board_text(text: str) -> str:
+    """Enable CSR_ALLOW_TASK_FOR_PID (0x4) in the ADT local boot policy."""
+    try:
+        parsed = tomllib.loads(text)
+    except tomllib.TOMLDecodeError as exc:
+        raise PatchError(f"board.toml is not valid TOML before SIP debug patch: {exc}") from exc
+    asmb = parsed.get("adt", {}).get("chosen", {}).get("asmb", {})
+    u64 = asmb.get("u64", {}) if isinstance(asmb, dict) else {}
+    current = u64.get("lp-sip0") if isinstance(u64, dict) else None
+    if current == 4:
+        return text
+    if current is not None:
+        raise PatchError(
+            f"board.toml adt.chosen.asmb.u64.lp-sip0 is {current!r}; refusing to override"
+        )
+    if isinstance(asmb, dict) and "u64" in asmb:
+        raise PatchError(
+            "board.toml has adt.chosen.asmb.u64 without lp-sip0; refusing to add a duplicate table"
+        )
+    patched = text
+    if patched and not patched.endswith("\n"):
+        patched += "\n"
+    if patched and not patched.endswith("\n\n"):
+        patched += "\n"
+    patched += SIP_DEBUG_SECTION
+    try:
+        parsed = tomllib.loads(patched)
+    except tomllib.TOMLDecodeError as exc:
+        raise PatchError(f"board.toml is not valid TOML after SIP debug patch: {exc}") from exc
+    if parsed.get("adt", {}).get("chosen", {}).get("asmb", {}).get("u64", {}).get("lp-sip0") != 4:
+        raise PatchError("board.toml lp-sip0 debug validation failed")
+    return patched
+
+
 def patch_board_text(text: str) -> str:
-    """Restore board.toml to the v1 Data-only seed builder."""
+    """Restore board.toml to the v1 Data-only seed builder and allow task_for_pid debug."""
     pattern = re.compile(
         r'^([ \t]*"?data_seed_tool"?[ \t]*=[ \t]*)"scripts/make-macos-(?:combined|data)-seed\.py"(.*)$',
         flags=re.MULTILINE,
@@ -88,6 +123,7 @@ def patch_board_text(text: str) -> str:
     tool = macos.get("payload", {}).get("runtime", {}).get("data_seed_tool")
     if tool != DATA_SEED_TOOL:
         raise PatchError("board.toml data_seed_tool validation failed")
+    patched = patch_sip_debug_board_text(patched)
     return patched
 
 

@@ -490,10 +490,16 @@ diff --git a/package/ShengBattery.cpp b/package/ShengBattery.cpp
                      '"data_seed_tool" = "scripts/make-macos-data-seed.py"\n')
         combined_board = ('["os_overrides"."macos-27.3-26C5035r"."payload"."runtime"]\n'
                           '"data_seed_tool" = "scripts/make-macos-combined-seed.py"\n')
-        self.assertEqual(storage_patches.patch_board_text(old_board), old_board)
-        self.assertEqual(storage_patches.patch_board_text(combined_board), old_board)
+        expected_old = old_board + '\n["adt"."chosen"."asmb"."u64"]\n"lp-sip0" = 4\n'
+        self.assertEqual(storage_patches.patch_board_text(old_board), expected_old)
+        self.assertEqual(storage_patches.patch_board_text(expected_old), expected_old)
+        self.assertEqual(storage_patches.patch_board_text(combined_board), expected_old)
+        parsed = tomllib.loads(expected_old)
+        self.assertEqual(parsed["adt"]["chosen"]["asmb"]["u64"]["lp-sip0"], 4)
         with self.assertRaises(storage_patches.PatchError):
             storage_patches.patch_board_text('["board"]\nname = "sheng"\n')
+        with self.assertRaises(storage_patches.PatchError):
+            storage_patches.patch_board_text(old_board + '\n["adt"."chosen"."asmb"."u64"]\n"lp-sip0" = 2\n')
 
         def init_repo(directory: Path, files: dict[str, str]) -> None:
             directory.mkdir(parents=True, exist_ok=True)
