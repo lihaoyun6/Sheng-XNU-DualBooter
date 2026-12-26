@@ -23,6 +23,7 @@ PATCH_DIR = ROOT / "patches/fix-storage-volume-group"
 CORE_PATCH = PATCH_DIR / "unixnu-core-storage-group.patch"
 
 CORE_FILES = (
+    Path("scripts/make-macos-data-seed.py"),
     Path("profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-owner-volume-group.patch"),
 )
 

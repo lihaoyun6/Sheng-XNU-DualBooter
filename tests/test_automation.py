@@ -432,6 +432,8 @@ diff --git a/package/ShengBattery.cpp b/package/ShengBattery.cpp
             "kIOBSDNameKey",
             "native_owner_macos_data_device_internal",
             "VATTR_CLEAR_SUPPORTED(args->a_vap, va_name)",
+            "diskutil', 'mount', 'readOnly'",
+            "'-nomount', '-plist', image",
         ):
             self.assertIn(marker, core)
         for removed in (
@@ -463,7 +465,10 @@ diff --git a/package/ShengBattery.cpp b/package/ShengBattery.cpp
             )
         self.assertEqual(
             storage_patches.CORE_FILES,
-            (Path("profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-owner-volume-group.patch"),),
+            (
+                Path("scripts/make-macos-data-seed.py"),
+                Path("profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-owner-volume-group.patch"),
+            ),
         )
         self.assertIn(
             "storage_patches.main([str(device_dir), \"--unixnu\", str(unixnu_dir)])",
