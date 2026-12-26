@@ -28,6 +28,7 @@ import apply_fix_storage_group_patches as storage_patches
 import apply_fix_next_boot_patches as next_boot_patches
 import apply_fix_location_patches as location_patches
 import apply_fix_powerlog_after_unlock_patches as powerlog_patches
+import apply_fix_camera_privacy_led_patches as camera_led_patches
 
 MIB = 1 << 20
 GIB = 1 << 30
@@ -208,6 +209,10 @@ def apply_patch(device_dir: Path, partition_gib: int, data_gib: int | None = Non
     # Apply the battery-fix patch to the UniXNU-sheng package before any writes.
     if battery_patches.main([str(device_dir)]) != 0:
         raise PatchError("failed to apply fix-battery-stats patches")
+
+    # Apply the front camera privacy LED patch to the UniXNU-sheng package.
+    if camera_led_patches.main([str(device_dir)]) != 0:
+        raise PatchError("failed to apply fix-camera-led patches")
 
     # Merge the boot launch policy into disabled.plist instead of overwriting it.
     if watchdog_patches.main([str(device_dir)]) != 0:
