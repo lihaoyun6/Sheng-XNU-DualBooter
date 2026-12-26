@@ -1026,6 +1026,9 @@ diff --git a/src/QcomCamIsp.c b/src/QcomCamIsp.c
         self.assertIn("display_rotation_patches.main([str(unixnu_dir)])", patch_tool)
         self.assertIn("display_rotation_patches.patch_board_text(board_text)", patch_tool)
         board = """\
+["adt"."product"."u32"]
+"thin-bezel" = 1
+
 ["os_overrides"."macos-27.3-26C5035r"."payload"]
 "text_fixups" = [
   "dyld_shared_cache_arm64e.03,5de1134,08060037,1f2003d5",
@@ -1033,7 +1036,13 @@ diff --git a/src/QcomCamIsp.c b/src/QcomCamIsp.c
 ]
 """
         patched_board = display_rotation_patches.patch_board_text(board)
-        self.assertIn(display_rotation_patches.ROTATION_FIXUP, patched_board)
+        for fixup in display_rotation_patches.TEXT_FIXUPS:
+            self.assertIn(fixup, patched_board)
+        parsed_board = tomllib.loads(patched_board)
+        product = parsed_board["adt"]["product"]["u32"]
+        self.assertEqual(product["artwork-device-subtype"], 1986)
+        self.assertEqual(product["partially-occluded-display"], 0)
+        self.assertEqual(product["has-round-cornered-mac-display"], 1)
         self.assertEqual(display_rotation_patches.patch_board_text(patched_board), patched_board)
         self.assertEqual(display_rotation_patches.patch_board_text(BOARD_TOML), BOARD_TOML)
 

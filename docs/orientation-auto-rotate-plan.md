@@ -71,6 +71,22 @@ ADSP SSC (SNS_CLIENT_SVC) -> 内核订阅 accel/device_orient
 - 触控旋转仍计划依赖 WindowServer 依据配对 `displayUUID` 原生旋转；需新内核+app 复测四向触摸。
 - 注意：现有已刷入的 boot 不包含最新 fixup（`5de5d24`）与 `FullFrameRequired`，需重新运行 `/Users/apple/Desktop/编译双启动镜像.command` 编译并刷入新 boot 后再测试旋屏。
 
+## 1.4 2026-12-27 旋屏显示形状与竖屏性能修复（待重编验证）
+
+真机旋屏可用后复测发现：
+
+- **方向偏移**：sheng 为原生横屏面板（3048×2032），oppo/OPPO 姿态码相对竖屏面板；app 默认“方向校正偏移”改为 **90°**（可在下拉框继续校正）。
+- **竖屏 C 形黑边 + 横屏灵动岛胶囊 + 竖屏卡顿**：设备 ADT 实际为 `artwork-device-subtype=1986`（Eraserhead_1986）、`partially-occluded-display=1`、`has-round-cornered-mac-display=1`。CoreUI 为该 subtype 生成包含 part=9（Dynamic Island）的显示形状，SLCADisplay 的 `safe_aperture_rect` 在竖屏产生 letterbox：
+  - 画面上/下和靠近摄像头长边出现 C 形黑边；
+  - 旋转后 swap 不再是 native full-frame，落到 copy 路径（`direct scanout flips` 不增长、`copy` 增长），导致竖屏拖窗口明显掉帧；
+  - 横屏显示灵动岛胶囊、竖屏消失，菜单栏样式割裂。
+- 修复：在 `tools/apply_fix_display_rotation_patches.py` 中新增：
+  - CoreUI fixups：`dyld_shared_cache_arm64e.03,6fcd28c,3f270071,3f230071`、`dyld_shared_cache_arm64e.03,6fcd7b4,400900b4,4a000014`（抑制 part=9 Dynamic Island）；
+  - `adt.product.u32`：`artwork-device-subtype=1986`、`partially-occluded-display=0`、`has-round-cornered-mac-display=1`；
+  - 与 `5de5d24`、GopFramebuffer 能力属性一起在重编时生效。
+- 预期：只保留 4 个连续圆角，无 safe aperture letterbox/灵动岛；旋转后恢复 full-frame direct scanout，竖屏不再走 CPU copy，黑边和掉帧一并消除。
+- 注意：需再次运行 `/Users/apple/Desktop/编译双启动镜像.command` 编译并刷入新 boot 后验证。
+
 ## 2. OPPO 项目的实现方式（参考）
 
 OPPO Pad Mini 使用 ADSP SSC 6 轴 IMU（`icm456xx`），整体分三层：

@@ -104,8 +104,10 @@ static int SetBuiltinDisplayRotationDeg(int targetDeg)
     (void)notification;
     self.autoRotate = YES;
     self.lastRequestedDeg = -1;
-    NSInteger savedOffset = [[NSUserDefaults standardUserDefaults] integerForKey:@"ShengOrientOffsetDeg"];
-    if (savedOffset < 0 || savedOffset >= 360 || (savedOffset % 90) != 0) savedOffset = 0;
+    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+    NSInteger savedOffset = [defaults objectForKey:@"ShengOrientOffsetDeg"]
+        ? [defaults integerForKey:@"ShengOrientOffsetDeg"] : 90;
+    if (savedOffset < 0 || savedOffset >= 360 || (savedOffset % 90) != 0) savedOffset = 90;
     self.rotationOffsetDeg = (int)savedOffset;
     self.window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 500, 460)
                                               styleMask:(NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
@@ -168,7 +170,7 @@ static int SetBuiltinDisplayRotationDeg(int targetDeg)
                                     color:NSColor.secondaryLabelColor];
     self.hintLabel.maximumNumberOfLines = 5;
     self.hintLabel.lineBreakMode = NSLineBreakByWordWrapping;
-    self.hintLabel.stringValue = @"等待 IODeviceTree:/chosen 的 ShengOrient 属性。\n平放时内核会保持上一方向，拿起或倾斜后才会出现方向数据。\n如一直未就绪，请先编译并刷入包含 orient=1 的新 boot 镜像。";
+    self.hintLabel.stringValue = @"等待 IODeviceTree:/chosen 的 ShengOrient 属性。\n平放时内核会保持上一方向，拿起或倾斜后才会出现方向数据。\nsheng 横屏原生面板默认已加 90° 偏移，可在此继续校正。";
     [content addSubview:self.hintLabel];
 
     self.timer = [NSTimer scheduledTimerWithTimeInterval:0.2
