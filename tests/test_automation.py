@@ -413,18 +413,35 @@ diff --git a/package/ShengBattery.cpp b/package/ShengBattery.cpp
             "seed_mod.new_volume(work / 'scratch.cdr', '2g') as scratch",
             "macos-owner-data-firmlinks.patch",
             "macos-owner-volume-group.patch",
-            "baseSharesDataContainer",
-            "+@@ -1943,3 +1943,169 @@",
+            "vfs_setmntsystemdata(data_mount)",
+            "native_owner_data_volfsid",
+            "native_union_export_ino",
+            "native_union_export_parent_ino",
+            "VOL_CAP_FMT_VOL_GROUPS",
+            "native_union_get_paired_bsd_names",
+            "native_rosv_copy_property",
+            "native_rosv_wrap_child_iterator",
+            "native_owner_macos_data_device_internal",
+            "VATTR_CLEAR_SUPPORTED(args->a_vap, va_name)",
             "native_owner_data_diag",
             "native_ram_block_volume_seed_diag",
         ):
             self.assertIn(marker, core)
         for reverted in (
-            "top->mnt_vnodecovered->v_mount->mnt_flag & MNT_ROOTFS",
             "base_vol == NULL",
             "native_union_identity(base) == base && native_union_identity(top) == base",
         ):
             self.assertNotIn(reverted, core)
+        for obsolete in (
+            "baseSharesDataContainer",
+            "native_owner_macos_volume_group",
+            "native_set_apfs_volume_group_props",
+            "attachToParent(gIOServicePlane)",
+        ):
+            self.assertFalse(
+                any(line.startswith("+") and obsolete in line for line in core.splitlines()),
+                obsolete,
+            )
         darwin = darwin_patch.read_text()
         for marker in (
             "diff --git a/DarwinBootPkg/Driver/PackedRamdisk.h b/DarwinBootPkg/Driver/PackedRamdisk.h",
