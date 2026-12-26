@@ -1,5 +1,5 @@
 diff --git a/profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-owner-volume-group.patch b/profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-owner-volume-group.patch
-index 0894bea..9611ff9 100644
+index 0894bea..6bdfd64 100644
 --- a/profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-owner-volume-group.patch
 +++ b/profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-owner-volume-group.patch
 @@ -1,31 +1,17 @@
@@ -632,7 +632,7 @@ index 0894bea..9611ff9 100644
 + #if !XNU_TARGET_OS_OSX
 + 	if (vp->v_mount != NULL && (vp->v_mount->mnt_flag & MNT_UNION) &&
 +diff --git a/iokit/Kernel/IORegistryEntry.cpp b/iokit/Kernel/IORegistryEntry.cpp
-+index 1d6b3aa..2121d6b 100644
++index 1d6b3aa..6e69ac9 100644
 +--- a/iokit/Kernel/IORegistryEntry.cpp
 ++++ b/iokit/Kernel/IORegistryEntry.cpp
 +@@ -2478,11 +2478,21 @@ IORegistryIterator::free( void )
@@ -640,9 +640,9 @@ index 0894bea..9611ff9 100644
 + 
 + 
 ++#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
-++extern OSIterator *native_rosv_wrap_child_iterator(IORegistryEntry *entry,
+++extern "C" OSIterator *native_rosv_wrap_child_iterator(IORegistryEntry *entry,
 ++    const IORegistryPlane *plane, OSIterator *iter, bool include_self);
-++extern bool native_rosv_skip_recursive_enter(IORegistryEntry *root,
+++extern "C" bool native_rosv_skip_recursive_enter(IORegistryEntry *root,
 ++    IORegistryEntry *next);
 ++#endif
 ++
