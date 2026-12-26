@@ -437,6 +437,11 @@ diff --git a/package/ShengBattery.cpp b/package/ShengBattery.cpp
             "sys.dont_write_bytecode = True",
         ):
             self.assertIn(marker, core)
+        # The outer patch edits the inner XNU patch: an added inner line starts
+        # with one '+' in the core patch (two total).  A third '+' leaks a
+        # literal '+' into the C++ source and breaks compilation.
+        self.assertIn("\n++static bool\n++native_rosv_needs_properties", core)
+        self.assertNotRegex(core, r"(?m)^\+\+\+[A-Za-z_]")
         for removed in (
             "make-macos-combined-seed.py",
             "NATIVE_OWNER_COMBINED_DATA",

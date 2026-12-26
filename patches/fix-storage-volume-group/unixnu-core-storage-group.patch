@@ -927,7 +927,7 @@ index 0894bea..a85dbf3 100644
 ++	return native_rosv_copy_volgroup_uuid(data_bsd);
 ++}
 ++
-+++static bool
+++static bool
 ++native_rosv_needs_properties(IORegistryEntry *entry)
 ++{
 ++	if (!entry || !entry->metaCast("AppleAPFSVolume") ||
