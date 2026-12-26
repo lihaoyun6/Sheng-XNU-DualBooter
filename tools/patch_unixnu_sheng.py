@@ -31,6 +31,7 @@ import apply_fix_powerlog_after_unlock_patches as powerlog_patches
 import apply_fix_camera_privacy_led_patches as camera_led_patches
 import apply_fix_camera_color_patches as camera_color_patches
 import apply_fix_audio_hal_split_patches as audio_hal_patches
+import apply_fix_orientation_sns_patches as orientation_sns_patches
 
 MIB = 1 << 20
 GIB = 1 << 30
@@ -179,6 +180,7 @@ def apply_patch(device_dir: Path, partition_gib: int, data_gib: int | None = Non
         data_gib,
     )
     board_text = storage_patches.patch_board_text(board_text)
+    board_text = orientation_sns_patches.patch_board_text(board_text)
     root_text = patch_root_layout_text(root_layout_path.read_text())
 
     # Validate the patched TOML before writing either file.
@@ -219,6 +221,10 @@ def apply_patch(device_dir: Path, partition_gib: int, data_gib: int | None = Non
     # Apply the camera ISP color/brightness enhancement patch to QcomCamera.
     if camera_color_patches.main([str(device_dir)]) != 0:
         raise PatchError("failed to apply fix-camera-color patches")
+
+    # Apply the kernel ADSP SNS orientation infrastructure patch.
+    if orientation_sns_patches.main([str(device_dir)]) != 0:
+        raise PatchError("failed to apply fix-orientation-sns patches")
 
     # Apply the split Speaker/Microphone audio HAL patch to the device package.
     if audio_hal_patches.main([str(device_dir)]) != 0:

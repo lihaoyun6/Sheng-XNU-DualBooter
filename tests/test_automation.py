@@ -23,6 +23,7 @@ import apply_fix_powerlog_after_unlock_patches as powerlog_patches  # noqa: E402
 import apply_fix_camera_privacy_led_patches as camera_led_patches  # noqa: E402
 import apply_fix_camera_color_patches as camera_color_patches  # noqa: E402
 import apply_fix_audio_hal_split_patches as audio_hal_patches  # noqa: E402
+import apply_fix_orientation_sns_patches as orientation_patches  # noqa: E402
 import patch_unixnu_sheng as patch  # noqa: E402
 
 # Representative of the latest UniXNU-sheng board.toml layout: the top-level
@@ -88,6 +89,9 @@ class PatchUnixnuShengTests(unittest.TestCase):
         audio_hal_patcher = mock.patch.object(audio_hal_patches, "main", return_value=0)
         self._audio_hal_patch_main = audio_hal_patcher.start()
         self.addCleanup(audio_hal_patcher.stop)
+        orientation_patcher = mock.patch.object(orientation_patches, "main", return_value=0)
+        self._orientation_patch_main = orientation_patcher.start()
+        self.addCleanup(orientation_patcher.stop)
         watchdog_patcher = mock.patch.object(watchdog_patches, "main", return_value=0)
         self._watchdog_patch_main = watchdog_patcher.start()
         self.addCleanup(watchdog_patcher.stop)
@@ -172,6 +176,7 @@ class PatchUnixnuShengTests(unittest.TestCase):
             self._camera_led_patch_main.assert_called_once_with([str(device.resolve())])
             self._camera_color_patch_main.assert_called_once_with([str(device.resolve())])
             self._audio_hal_patch_main.assert_called_once_with([str(device.resolve())])
+            self._orientation_patch_main.assert_called_once_with([str(device.resolve())])
             self._watchdog_patch_main.assert_called_once_with([str(device.resolve())])
             self._storage_patch_main.assert_called_once_with(
                 [str(device.resolve()), "--unixnu", str((Path(tmp) / "UniXNU").resolve())]
@@ -956,6 +961,43 @@ diff --git a/src/QcomCamIsp.c b/src/QcomCamIsp.c
             self.assertEqual((repo / "src/QcomCamIsp.c").read_text(), "line1\nline2-patched\n")
             with self.assertRaises(camera_color_patches.PatchError):
                 camera_color_patches.apply_patch(repo, mini, (Path("src/Missing.c"),))
+
+    def test_orientation_sns_patch_wired_and_board_text(self) -> None:
+        patch_file = ROOT / "patches/fix-orientation-sns/unixnu-sheng-orientation-sns.patch"
+        self.assertTrue(patch_file.is_file(), patch_file)
+        text = patch_file.read_text()
+        for marker in (
+            "diff --git a/package/ShengOrientCore.h b/package/ShengOrientCore.h",
+            "diff --git a/package/ShengOrient.c b/package/ShengOrient.c",
+            "diff --git a/package/ShengOrientRegistry.cpp b/package/ShengOrientRegistry.cpp",
+            "diff --git a/package/ShengQrtr.c b/package/ShengQrtr.c",
+            "diff --git a/scripts/build-gop-legacy-display-27.py b/scripts/build-gop-legacy-display-27.py",
+            "sheng_orient_filter_update_accel",
+            "sheng_orient_map_device_milli",
+            "sheng_orient_parse_report",
+            "serviceHookDispatch",
+            "sheng_orient_attach",
+            "ShengOrientRegistry",
+        ):
+            self.assertIn(marker, text)
+        for expected in ("package/ShengQrtr.c", "scripts/build-gop-legacy-display-27.py"):
+            self.assertIn(Path(expected), orientation_patches.EXPECTED_FILES)
+        self.assertIn(
+            "orientation_sns_patches.main([str(device_dir)])",
+            (ROOT / "tools/patch_unixnu_sheng.py").read_text(),
+        )
+        board = """\
+["payload"]
+"kernel_args" = ["als=2"]
+
+["os_overrides"."macos-27.3-26C5035r"."payload"]
+"kernel_args" = ["als=2", "fingerprint=1"]
+"""
+        patched = orientation_patches.patch_board_text(board)
+        self.assertIn('"orient=1"', patched)
+        self.assertEqual(tomllib.loads(patched)["os_overrides"]["macos-27.3-26C5035r"]["payload"]["kernel_args"][-1], "orient=1")
+        self.assertEqual(orientation_patches.patch_board_text(patched), patched)
+        self.assertEqual(orientation_patches.patch_board_text(BOARD_TOML), BOARD_TOML)
 
     def test_audio_hal_split_patch_wired_and_applies_idempotently(self) -> None:
         patch_file = ROOT / "patches/fix-audio-hal-split/unixnu-sheng-audio-hal-split-devices.patch"

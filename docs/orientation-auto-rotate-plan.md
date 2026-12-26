@@ -1,8 +1,8 @@
 # 自动识别方向旋转（Auto-Rotation）调研与实现规划
 
-- 日期：2026-12-25
+- 日期：2026-12-25（2026-12-27 更新实现进展）
 - 设备：Xiaomi Pad 6S Pro（`sheng` / SM8550），macOS 27.3（26C5035r）
-- 状态：**仅分析与规划，尚未实现，也未修改任何源码/设备配置**
+- 状态：**内核方向基础设施与方向读取 app 已实现；运行期显示/触控旋转尚未实现、尚未真机验收**
 - 参考项目：[GuangYiDing/OPPO-Pad-Mini-macOS-Release](https://github.com/GuangYiDing/OPPO-Pad-Mini-macOS-Release)
 
 ## 1. 结论
@@ -22,6 +22,21 @@ ADSP SSC (SNS_CLIENT_SVC) -> 内核订阅 accel/device_orient
   -> 用户态守护进程调用 SLSSetDisplayRotation 旋转内屏
   -> 触控 HID 层按旋转角度变换坐标
 ```
+
+## 1.1 2026-12-27 实现进展（内核方向基础设施）
+
+已通过主仓库补丁 `patches/fix-orientation-sns/unixnu-sheng-orientation-sns.patch` 和应用工具 `tools/apply_fix_orientation_sns_patches.py` 落地：
+
+- `ShengOrientCore.h` / `ShengOrient.c`：复用 QRTR QMI `SNS_CLIENT_SVC`，查询并订阅 `device_orient`（on-change）与 `accel`（10 Hz）；实现整数版 IEEE-754 转换、`device_orient` 到 macOS 方向码映射、四向去抖/回差/放平保持/晃动拒绝状态机。
+- `ShengQrtr.c`：service hook 改为多路分发（ALS 与方向模块共用），在 `als=2` 或 `orient=1` 时启动 TFTP/FastRPC 依赖。
+- `ShengOrientRegistry.cpp`：通过 `IODeviceTree:/chosen` 发布 `ShengOrient`（0..3 对应 0/90/180/270°）与 `ShengOrientSeq`。
+- `board.toml` 的 macOS payload kernel_args 由补丁工具注入 `orient=1`。
+- 宿主测试：`python3 scripts/check-orient-host.py` 通过（265 checks），覆盖状态机、编解码、SUID 查询、订阅与发布序列。
+- 方向读取 app：源码在 `tools/orientation-app/ShengOrientation.m`，构建脚本 `tools/build_orientation_app.py`，已编译并部署到平板 `/Users/unixnu/Desktop/Sheng Orientation.app`，读取 `/chosen` 属性显示当前角度、姿态和序号。
+
+启动参数：`orient=0|1|2`（0 关闭，1 自动，2 仅 accel）；`orient-source=0..2`；`orient-swap-lr=0|1`；`orient-invert-ud=0|1`；`orient-dwell-ms=N`。
+
+尚未完成：用户态 `SLSSetDisplayRotation` 旋转守护进程、`NativeLegacyDisplay` 运行期旋转验证、触控坐标变换、锁屏/登录/外接屏保护，以及刷入新 boot 后的真机 IMU 与轴向校准验证。
 
 ## 2. OPPO 项目的实现方式（参考）
 
