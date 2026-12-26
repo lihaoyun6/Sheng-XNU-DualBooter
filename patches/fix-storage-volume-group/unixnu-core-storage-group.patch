@@ -1,5 +1,5 @@
 diff --git a/profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-owner-volume-group.patch b/profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-owner-volume-group.patch
-index 0894bea..57187aa 100644
+index 0894bea..9611ff9 100644
 --- a/profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-owner-volume-group.patch
 +++ b/profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-owner-volume-group.patch
 @@ -1,31 +1,17 @@
@@ -602,7 +602,7 @@ index 0894bea..57187aa 100644
   			/* filesystem is small enough to be reported honestly */
   			sfs.f_bsize = (user32_long_t)sfsp->f_bsize;
   			sfs.f_iosize = (user32_long_t)sfsp->f_iosize;
-@@ -448,29 +860,680 @@ index 79947ec..739c08d 100644
+@@ -448,29 +860,677 @@ index 79947ec..739c08d 100644
   		}
   		sfs.f_files = (user32_long_t)sfsp->f_files;
   		sfs.f_ffree = (user32_long_t)sfsp->f_ffree;
@@ -632,12 +632,12 @@ index 0894bea..57187aa 100644
 + #if !XNU_TARGET_OS_OSX
 + 	if (vp->v_mount != NULL && (vp->v_mount->mnt_flag & MNT_UNION) &&
 +diff --git a/iokit/Kernel/IORegistryEntry.cpp b/iokit/Kernel/IORegistryEntry.cpp
-+index 1d6b3aa..d7d22a2 100644
++index 1d6b3aa..2121d6b 100644
 +--- a/iokit/Kernel/IORegistryEntry.cpp
 ++++ b/iokit/Kernel/IORegistryEntry.cpp
-+@@ -41,6 +41,13 @@
++@@ -2478,11 +2478,21 @@ IORegistryIterator::free( void )
++ }
 + 
-+ #include "IOKitKernelInternal.h"
 + 
 ++#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
 ++extern OSIterator *native_rosv_wrap_child_iterator(IORegistryEntry *entry,
@@ -646,10 +646,7 @@ index 0894bea..57187aa 100644
 ++    IORegistryEntry *next);
 ++#endif
 ++
-+ /* * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * */
-+ 
-+ #define super OSObject
-+@@ -2482,7 +2489,10 @@ IORegistryEntry *
++ IORegistryEntry *
 + IORegistryIterator::getNextObjectFlat( void )
 + {
 + 	IORegistryEntry *   next = NULL;
@@ -1297,7 +1294,7 @@ index 0894bea..57187aa 100644
  + */
  +static IOService *
  +native_copy_apfs_volume(const char *mntfrom)
-@@ -503,30 +1566,7 @@ index 2b49e3c..2ee3c7a 100644
+@@ -503,30 +1563,7 @@ index 2b49e3c..2ee3c7a 100644
  +	return found;
  +}
  +
@@ -1328,7 +1325,7 @@ index 0894bea..57187aa 100644
  +
  +extern "C" void
  +native_owner_macos_data_device_internal(const char *data_mntfrom)
-@@ -567,54 +1607,4 @@ index 2b49e3c..2ee3c7a 100644
+@@ -567,54 +1604,4 @@ index 2b49e3c..2ee3c7a 100644
  +	}
  +	vol->release();
  +}
