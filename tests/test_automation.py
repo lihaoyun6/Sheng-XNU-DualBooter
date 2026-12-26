@@ -434,6 +434,7 @@ diff --git a/package/ShengBattery.cpp b/package/ShengBattery.cpp
             "VATTR_CLEAR_SUPPORTED(args->a_vap, va_name)",
             "diskutil', 'mount', 'readOnly'",
             "'-nomount', '-plist', image",
+            "sys.dont_write_bytecode = True",
         ):
             self.assertIn(marker, core)
         for removed in (

@@ -1227,10 +1227,18 @@ index 0894bea..a85dbf3 100644
 -+}
  +#endif /* defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX */
 diff --git a/scripts/make-macos-data-seed.py b/scripts/make-macos-data-seed.py
-index 105e0d4..3422a62 100644
+index 105e0d4..037a287 100644
 --- a/scripts/make-macos-data-seed.py
 +++ b/scripts/make-macos-data-seed.py
-@@ -114,11 +114,23 @@ def os_mount(image):
+@@ -45,6 +45,7 @@ import stat
+ import struct
+ import subprocess
+ import sys
++sys.dont_write_bytecode = True
+ import tempfile
+ import uuid
+ 
+@@ -114,11 +115,23 @@ def os_mount(image):
          point = Path(td) / 'os'
          point.mkdir()
          attached = plistlib.loads(subprocess.check_output(['hdiutil', 'attach', '-readonly', '-nobrowse', '-noverify',
