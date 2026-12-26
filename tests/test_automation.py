@@ -728,6 +728,7 @@ diff --git a/src/nw_mainline.c b/src/nw_mainline.c
             "diff --git a/package/BootWatchdogPolicy.c b/package/BootWatchdogPolicy.c",
             "diff --git a/scripts/check-boot-watchdog-policy.py b/scripts/check-boot-watchdog-policy.py",
             "static int merge_job_state(",
+            "static char *sheng_find_substr(",
             "static int merge_updates(",
             "if((error=merge_updates(policy,sizeof(policy))))",
             "O_RDONLY|O_NOFOLLOW",

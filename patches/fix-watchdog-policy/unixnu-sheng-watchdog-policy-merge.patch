@@ -1,5 +1,5 @@
 diff --git a/package/BootWatchdogPolicy.c b/package/BootWatchdogPolicy.c
-index 0eda622..7710365 100644
+index 0eda622..750c425 100644
 --- a/package/BootWatchdogPolicy.c
 +++ b/package/BootWatchdogPolicy.c
 @@ -98,7 +98,7 @@ char PE_builtin_boot_args[]="owner-staged-apps=1 owner-dataprotect=1 uefi-watchd
@@ -26,10 +26,21 @@ index 0eda622..7710365 100644
   }
   *cursor=*e?e+1:e;return 0;
  }
-@@ -141,13 +141,75 @@ static int job_in_list(const char *list,const char *start,size_t len) {
+@@ -141,13 +141,86 @@ static int job_in_list(const char *list,const char *start,size_t len) {
   return 0;
  }
  
++static char *sheng_find_substr(const char *s,const char *needle) {
++ size_t n=strlen(needle);
++ if(!n)return (char *)s;
++ for(;*s;++s) {
++  size_t i=0;
++  while(i<n && s[i] && s[i]==needle[i])++i;
++  if(i==n)return (char *)s;
++ }
++ return NULL;
++}
++
 +// Merge one required <key>label</key><true|false/> pair into an existing XML
 +// plist: replace the value of an existing key in place, or insert the pair
 +// before the root </dict>. Every other entry is left exactly as it was.
@@ -44,7 +55,7 @@ index 0eda622..7710365 100644
 + size_t want_len=disabled?7:8;
 + int found=0;
 + char *p=out;
-+ while((p=strstr(p,needle))) {
++ while((p=sheng_find_substr(p,needle))) {
 +  char *v=p+needle_len;
 +  while(*v==' '||*v=='\t'||*v=='\r'||*v=='\n')++v;
 +  int current;size_t current_len;
@@ -63,7 +74,7 @@ index 0eda622..7710365 100644
 + }
 + if(found)return 0;
 + char *end=NULL;
-+ for(char *q=out;(q=strstr(q,"</dict>"))!=NULL;++q)end=q;
++ for(char *q=out;(q=sheng_find_substr(q,"</dict>"))!=NULL;++q)end=q;
 + if(!end)return EINVAL;
 + size_t out_len=strlen(out);
 + if(out_len+needle_len+want_len+1>cap)return ENOSPC;
@@ -78,7 +89,7 @@ index 0eda622..7710365 100644
 + while(*u) {
 +  if(strncmp(u,"<key>",5))return EINVAL;
 +  const char *label=u+5;
-+  const char *end=strstr(label,"</key>");
++  const char *end=sheng_find_substr(label,"</key>");
 +  if(!end)return EINVAL;
 +  size_t label_len=(size_t)(end-label);
 +  const char *value=end+6;
@@ -103,7 +114,7 @@ index 0eda622..7710365 100644
   PE_parse_boot_argn("disable-watchdogd",&enabled,sizeof(enabled));
   if(!PE_parse_boot_argn("disable-jobs",jobs,sizeof(jobs)))jobs[0]=0;jobs[sizeof(jobs)-1]=0;
   if(!PE_parse_boot_argn("enable-jobs",enable_jobs,sizeof(enable_jobs)))enable_jobs[0]=0;enable_jobs[sizeof(enable_jobs)-1]=0;
-@@ -171,8 +233,8 @@ int sheng_boot_watchdog_policy(void *process, uint64_t scratch) {
+@@ -171,8 +244,8 @@ int sheng_boot_watchdog_policy(void *process, uint64_t scratch) {
   const int has_macos_defaults=0;
  #endif
   if(!enabled && !jobs[0] && !enable_jobs[0] && !lite && !has_macos_defaults)return 0;
@@ -114,7 +125,7 @@ index 0eda622..7710365 100644
   if(lite)for(const char *c=lite_jobs;*c;) {if((error=append_job(&c)))return error;}
   if(lite==2) {
    const char *icon_agent="com.apple.iconservices.iconservicesagent";
-@@ -191,21 +253,59 @@ int sheng_boot_watchdog_policy(void *process, uint64_t scratch) {
+@@ -191,21 +264,59 @@ int sheng_boot_watchdog_policy(void *process, uint64_t scratch) {
    if((error=append_job(&c)))return error;
   }
   for(const char *c=enable_jobs;*c;) {if((error=append_job_state(&c,0)))return error;}
@@ -179,7 +190,7 @@ index 0eda622..7710365 100644
   for(size_t sent=0,total=strlen(policy);sent<total;) {
    size_t piece=total-sent<0x1f0?total-sent:0x1f0;
    if((error=copyout(policy+sent,scratch+0x200,piece)))goto done;
-@@ -225,7 +325,13 @@ int sheng_boot_watchdog_policy(void *process, uint64_t scratch) {
+@@ -225,7 +336,13 @@ int sheng_boot_watchdog_policy(void *process, uint64_t scratch) {
   struct fstat64_args sa={.fd=fd,.ub=scratch+0x800};struct stat64 st={0};
   if((error=POLICY_CALL("launch policy stat", sys_fstat64(p,&sa,&result))) || (error=copyin(sa.ub,&st,sizeof(st))))goto done;
   if(st.st_uid!=0 || st.st_gid!=0 || !S_ISREG(st.st_mode) || (st.st_mode&0777)!=0644 || st.st_size!=(off_t)(strlen(policy)))error=EINVAL;
