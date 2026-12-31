@@ -89,6 +89,42 @@ After verification, reboot into HyperOS and confirm it starts normally before fl
 	fastboot reboot
 	```
 
+### HyperOS updates and the active slot
+
+The boot selector lives inside the boot image, so it only runs from the active
+slot. A HyperOS A/B update (for example an OTA to `OS4.0.4.0.XNXCNXM`) may write
+the new system to the other slot and make that slot active on the next boot.
+When that happens the tablet boots straight into HyperOS and no menu appears,
+even though the dual-boot image is still present in the old slot.
+
+- Always check the active slot before flashing with `fastboot getvar current-slot`,
+  then flash the matching `boot_a` or `boot_b`.
+- The HyperOS kernel in `boot-dualboot-<ram>gb.img` comes from the `boot.img`
+  supplied to the packer. It must match the installed HyperOS build. After a
+  major update such as HyperOS 4.0.4.0, rebuild or repack the image with the
+  stock boot image of the new build (from the matching fastboot ROM, or dumped
+  from the active slot with TWRP). The OS3.0.306 stock kernel is not a HyperOS 4
+  kernel and will not reliably boot OS4.
+- If the workflow still uses an older stock boot, download the
+  `images-macos-...` artifact and repack it locally with `tools/pack_dual_boot.py`
+  (`selector.bin` can be built with `make selector`):
+
+```sh
+python3 tools/pack_dual_boot.py pack \
+  --stock-boot /path/to/OS4.0.4.0/boot.img \
+  --official-boot /path/to/images-macos-16k-12gb/boot/boot-12gb.img \
+  --selector firmware/selector/build/selector.bin \
+  -o boot-dualboot-12gb-os4.img
+```
+
+- Keep a backup of the original boot partition before flashing and flash only
+  the active slot's boot partition.
+- Hardware check: on Xiaomi Pad 6S Pro 12.4 (`sheng`, 12 GB) running
+  `OS4.0.4.0.XNXCNXM`, an image packed from the OS4 stock `boot_b`, the official
+  macOS `boot-12gb.img` and the selector booted HyperOS 4 from slot `b` and
+  showed the selector menu. Flashing `boot_b` left the `unixnu` partition and
+  the macOS data untouched.
+
 ## 3. Create the userdata image
 
 Requires Python 3.11+ and the `ipsw` tool (install it with `brew install blacktop/tap/ipsw`).

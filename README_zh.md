@@ -87,6 +87,25 @@ Xiaomi Pad 6S Pro（`sheng`，SM8550）澎湃OS + UniXNU 双启动引导器。
     fastboot reboot
     ```
 
+### HyperOS 更新与当前槽位
+
+双启动菜单在 boot 镜像里，只会在当前活动槽生效。HyperOS 的 A/B 更新（例如升级到 `OS4.0.4.0.XNXCNXM`）可能把新系统写入另一个槽，并在下次开机时切换活动槽。此时平板会直接进入 HyperOS、不显示菜单，即使旧的槽里仍然刷着双启动镜像。
+
+- 刷写前始终先确认活动槽：`fastboot getvar current-slot`，然后刷对应的 `boot_a` 或 `boot_b`。
+- `boot-dualboot-<ram>gb.img` 里的 HyperOS 内核来自打包时提供的 `boot.img`，必须与设备上安装的 HyperOS 版本匹配。大版本更新（如 HyperOS 4.0.4.0）后，请用新版本的原厂 `boot.img` 重新构建/重打包（可从对应的 fastboot 线刷包提取，或用 TWRP 从设备当前槽导出）。基于 OS3.0.306 原厂 boot 的镜像不是 HyperOS 4 的内核，不能可靠启动 OS4。
+- 如果工作流使用的还是旧版原厂 boot，可以下载 `images-macos-...` 产物，在本地用 `tools/pack_dual_boot.py` 重打包（`selector.bin` 可用 `make selector` 生成）：
+
+```sh
+python3 tools/pack_dual_boot.py pack \
+  --stock-boot /path/to/OS4.0.4.0/boot.img \
+  --official-boot /path/to/images-macos-16k-12gb/boot/boot-12gb.img \
+  --selector firmware/selector/build/selector.bin \
+  -o boot-dualboot-12gb-os4.img
+```
+
+- 刷写前备份原厂 boot 分区，并且只写当前活动槽的 boot 分区。
+- 实机验证：小米平板 6S Pro 12.4（`sheng`，12GB）升级到 `OS4.0.4.0.XNXCNXM` 后，用 OS4 原厂 `boot_b` + 官方 macOS `boot-12gb.img` + selector 重新打包的镜像，能从 b 槽启动 HyperOS 4 并显示双启动菜单；刷写 `boot_b` 不会改动 `unixnu` 分区和 macOS 数据。
+
 ## 3. 创建 userdata 镜像
 
 需要 Python 3.11+ 及 `ipsw` 工具（使用 `brew install blacktop/tap/ipsw` 命令进行安装）  
